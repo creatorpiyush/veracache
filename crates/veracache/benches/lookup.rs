@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::hint::black_box;
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -125,6 +126,18 @@ fn filled_cache(runtime: &Runtime) -> (Cache, Vec<Vec<ChatMessage>>) {
     (cache, queries)
 }
 
+/// Prints percentiles, because Criterion only reports means.
+fn percentiles(name: &str, mut run: impl FnMut()) {
+    let time = |_| {
+        let start = Instant::now();
+        run();
+        start.elapsed()
+    };
+    let mut times: Vec<_> = (0..10_000).map(time).collect();
+    times.sort_unstable();
+    println!("{name}: p50 {:?}, p99 {:?}", times[5_000], times[9_900]);
+}
+
 fn lookup(c: &mut Criterion) {
     let runtime = Builder::new_current_thread().build().unwrap();
     let (cache, queries) = filled_cache(&runtime);
@@ -133,6 +146,9 @@ fn lookup(c: &mut Criterion) {
     assert!(runtime.block_on(cache.get(&request(&stored))).is_some());
     c.bench_function("exact_hit_100k", |b| {
         b.iter(|| runtime.block_on(cache.get(black_box(&request(&stored)))));
+    });
+    percentiles("exact_hit_100k", || {
+        black_box(runtime.block_on(cache.get(&request(&stored))));
     });
 
     let mut next = queries.iter().cycle();
@@ -148,6 +164,10 @@ fn lookup(c: &mut Criterion) {
             let query = next.next().unwrap();
             runtime.block_on(cache.get(black_box(&request(query))))
         });
+    });
+    percentiles("semantic_hit_100k", || {
+        let query = next.next().unwrap();
+        black_box(runtime.block_on(cache.get(&request(query))));
     });
 }
 

@@ -108,24 +108,29 @@ impl Bucket {
 
     fn search(&self, vector: &[f32], k: usize, now: SystemTime) -> Result<Vec<Candidate>> {
         check_finite(vector)?;
-        let mut candidates = match &self.index {
+        let mut found = match &self.index {
             Some(index) => self.search_index(index, vector, k, now)?,
             None => self.search_all(vector, now)?,
         };
-        candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
-        candidates.truncate(k);
-        Ok(candidates)
+        found.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+        found.truncate(k);
+        // Copying an entry costs far more than scoring it, so only winners are.
+        let candidate = |(score, entry): (f32, &CacheEntry)| Candidate {
+            entry: entry.clone(),
+            score,
+        };
+        Ok(found.into_iter().map(candidate).collect())
     }
 
-    fn search_all(&self, vector: &[f32], now: SystemTime) -> Result<Vec<Candidate>> {
-        let mut candidates = Vec::new();
+    fn search_all(&self, vector: &[f32], now: SystemTime) -> Result<Vec<(f32, &CacheEntry)>> {
+        let mut found = Vec::new();
         for entry in self.entries.values().filter(|e| !e.is_expired(now)) {
             if entry.embedding.len() != vector.len() {
                 return Err(Error::Store("vector dimension mismatch".into()));
             }
-            candidates.extend(scored(entry, vector));
+            found.extend(score(entry, vector).map(|score| (score, entry)));
         }
-        Ok(candidates)
+        Ok(found)
     }
 
     // The index holds expired entries, so widen the search until k live ones
@@ -138,7 +143,7 @@ impl Bucket {
         vector: &[f32],
         k: usize,
         now: SystemTime,
-    ) -> Result<Vec<Candidate>> {
+    ) -> Result<Vec<(f32, &CacheEntry)>> {
         if vector.len() != index.dimensions() {
             return Err(Error::Store("vector dimension mismatch".into()));
         }
@@ -149,15 +154,15 @@ impl Bucket {
         let mut fetch = k * 2;
         loop {
             let matches = index.search(vector, fetch).map_err(store_error)?;
-            let candidates: Vec<_> = matches
+            let found: Vec<_> = matches
                 .keys
                 .iter()
                 .filter_map(|slot| self.entries.get(self.keys.get(slot)?))
                 .filter(|entry| !entry.is_expired(now))
-                .filter_map(|entry| scored(entry, vector))
+                .filter_map(|entry| Some((score(entry, vector)?, entry)))
                 .collect();
-            if candidates.len() >= k || fetch >= index.size() {
-                return Ok(candidates);
+            if found.len() >= k || fetch >= index.size() {
+                return Ok(found);
             }
             fetch *= 2;
         }
@@ -188,12 +193,11 @@ fn new_index(dimensions: usize, capacity: usize) -> Result<Index> {
     Ok(index)
 }
 
-pub(crate) fn scored(entry: &CacheEntry, vector: &[f32]) -> Option<Candidate> {
+/// The dot product of the entry's embedding and `vector`, or `None` if it is
+/// not finite.
+pub(crate) fn score(entry: &CacheEntry, vector: &[f32]) -> Option<f32> {
     let score: f32 = entry.embedding.iter().zip(vector).map(|(a, b)| a * b).sum();
-    score.is_finite().then(|| Candidate {
-        entry: entry.clone(),
-        score,
-    })
+    score.is_finite().then_some(score)
 }
 
 #[derive(Default)]
