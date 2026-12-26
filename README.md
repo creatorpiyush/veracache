@@ -32,7 +32,7 @@ If veracache cannot show a hit is safe, it treats it as a miss. A miss costs a l
 
 ## Results
 
-False-hit results on the held-out golden split at threshold 0.88 with bge-small-en-v1.5: 62 pairs, 31 should-hit and 31 should-miss. The guard categories were run once after tuning the guards; the `language` category was added later and run once after tuning the language check.
+False-hit results on the held-out golden split at threshold 0.88 with bge-small-en-v1.5: 62 pairs, 31 should-hit and 31 should-miss. No guard was tuned on it. It was run after tuning, and again after each later guard fix, with the same results. The `language` category was added later.
 
 | Category | False-hit rate, threshold only | False-hit rate, guarded | Hit recall, threshold only | Hit recall, guarded |
 |---|---|---|---|---|
@@ -57,8 +57,8 @@ Prompts that are not English get exact matches only, because the guards only und
 
 | | Median | 99th percentile | Command |
 |---|---|---|---|
-| Exact hit, 100,000 entries | 1.4 µs | 1.8 µs | `cargo bench -p veracache --bench lookup` |
-| Semantic hit, 100,000 entries | 64 µs | 124 µs | the same |
+| Exact hit, 100,000 entries | 1.5 µs | 1.8 µs | `cargo bench -p veracache --bench lookup` |
+| Semantic hit, 100,000 entries | 67 µs | 125 µs | the same |
 | Embedding a short prompt | 7.7 ms | 13 ms | `cargo bench -p veracache --bench embed` |
 | What the proxy adds to a miss | 0.5 ms | 1.0 ms | `cargo bench -p veracache-proxy --bench overhead` |
 

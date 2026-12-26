@@ -194,7 +194,8 @@ impl<'a> Words<'a> {
 /// Extracts normalized dates, and returns the text with those dates removed so
 /// their digits are not counted again as numbers.
 pub(crate) fn extract_dates(text: &str) -> (Vec<String>, String) {
-    let lower = text.to_lowercase();
+    // Every byte stays in its place, so the spans fit the text as well.
+    let lower = text.to_ascii_lowercase();
     let words = Words {
         text: &lower,
         spans: word_spans(&lower),
@@ -207,13 +208,13 @@ pub(crate) fn extract_dates(text: &str) -> (Vec<String>, String) {
             i += 1;
             continue;
         };
-        rest.push_str(&lower[copied..words.spans[i].0]);
+        rest.push_str(&text[copied..words.spans[i].0]);
         rest.push(' ');
         copied = words.spans[i + length - 1].1;
         dates.push(date);
         i += length;
     }
-    rest.push_str(&lower[copied..]);
+    rest.push_str(&text[copied..]);
     dates.sort();
     (dates, rest)
 }
@@ -290,6 +291,9 @@ mod tests {
         assert!(!rest.contains("15"), "{rest}");
         assert!(!rest.contains("2024"), "{rest}");
         assert!(rest.contains("300"), "{rest}");
+
+        let (_, rest) = extract_dates("Send İ 5 MB on MAY 5");
+        assert_eq!(rest.trim(), "Send İ 5 MB on");
 
         let (_, rest) = extract_dates("price on 2024-01-15");
         assert!(!rest.contains("2024"), "{rest}");

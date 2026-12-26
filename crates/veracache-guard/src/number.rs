@@ -1,6 +1,8 @@
 use veracache_core::{Analyzed, Guard, RejectReason, fold_variants};
 
-/// Rejects a candidate whose numbers differ from the query's.
+use crate::unit::units;
+
+/// Rejects a candidate whose numbers or units differ from the query's.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NumberGuard;
 
@@ -10,12 +12,31 @@ impl Guard for NumberGuard {
     }
 
     fn check(&self, query: &Analyzed, candidate: &Analyzed) -> Result<(), RejectReason> {
-        if query.numbers == candidate.numbers {
+        let (a, b) = (&query.numbers, &candidate.numbers);
+        // "How many days until Christmas" is also asked as "how long until Christmas".
+        let left_out =
+            (a.is_empty() || b.is_empty()) && a.iter().chain(b).all(|item| units(item).is_some());
+        if left_out || a.len() == b.len() && a.iter().zip(b).all(|(a, b)| is_same(a, b)) {
             Ok(())
         } else {
-            Err(RejectReason::new(self.name(), "numbers differ"))
+            Err(RejectReason::new(self.name(), "numbers or units differ"))
         }
     }
+}
+
+/// Whether two numbers are the same. The unit of "10k" is open, so it is the same
+/// as both "10,000" and "10,000 meters". "1 hour" is the same as "an hour".
+fn is_same(a: &str, b: &str) -> bool {
+    let is_short_for = |short: &str, long: &str| {
+        let number = short.strip_suffix(" ?");
+        number.is_some_and(|number| long.split(' ').next() == Some(number))
+            || long.strip_prefix("1 ") == Some(short)
+    };
+    a == b || is_short_for(a, b) || is_short_for(b, a)
+}
+
+fn has_digit(text: &str) -> bool {
+    text.contains(|c: char| c.is_ascii_digit())
 }
 
 // "one" is left out: it is usually a pronoun, as in "which one is better".
@@ -110,6 +131,11 @@ impl SpelledNumber {
         self.active = true;
     }
 
+    /// Whether the number ends in ones or teens, so no ordinal can follow it.
+    fn has_ones(&self) -> bool {
+        !self.current.is_multiple_of(10) || self.current % 100 == 10
+    }
+
     fn finish(&mut self, numbers: &mut Vec<String>) {
         if self.active {
             let value = self.total.saturating_add(self.current);
@@ -133,11 +159,34 @@ fn is_special(c: char) -> bool {
         || (!plain.contains(c) && plain.contains(char::is_alphanumeric))
 }
 
-/// Splits text into words, keeping numbers such as `3.5` and `10,000` whole.
+/// Splits text into words, keeping numbers such as `3.5`, `.5`, and `10,000` whole.
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_alphanumeric() || is_special(c) || matches!(c, '.' | ',' | '%')))
-        .map(|word| word.trim_matches(['.', ',', '%']))
+    let is_part =
+        |c: char| c.is_alphanumeric() || is_special(c) || matches!(c, '.' | ',' | '%' | '\'' | '’');
+    text.split(move |c| !is_part(c))
+        .flat_map(|word| {
+            // "2023's" is only 2023.
+            let word = word.trim_end_matches(['.', ',']);
+            let owner = word.strip_suffix("'s").or(word.strip_suffix("’s"));
+            owner.unwrap_or(word).split(['\'', '’'])
+        })
+        .map(|word| match word.strip_prefix('.') {
+            Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => word,
+            _ => word.trim_matches(['.', ',']),
+        })
         .filter(|word| !word.is_empty())
+}
+
+/// Lowercases a word. Case tells the megabit `Mb` from `MB`, and `mW` from `MW`.
+fn lowercase(word: &str) -> String {
+    let lower = word.to_lowercase();
+    if ["Kb", "Mb", "Gb"].iter().any(|bits| word.ends_with(bits)) {
+        lower + "it"
+    } else if word.ends_with("mW") {
+        lower.replace("mw", "milliwatt")
+    } else {
+        lower
+    }
 }
 
 /// Returns the words with special characters, such as `5²` and `1½`, as written and
@@ -150,29 +199,51 @@ pub(crate) fn extract_special_words(text: &str) -> Option<String> {
     (!special.is_empty()).then(|| special.join(" ").to_lowercase())
 }
 
-/// Extracts numbers in a canonical form, sorted so equal multisets compare equal.
+/// What stands right before a word.
+#[derive(Clone, Copy, PartialEq)]
+enum Before {
+    Number,
+    Unit,
+    Word,
+}
+
+/// Extracts numbers and units in a canonical form, sorted so equal multisets
+/// compare equal. A unit right after a number belongs to it, as in `5 mg`.
 pub(crate) fn extract_numbers(text: &str) -> Vec<String> {
-    let lower = text.to_lowercase();
-    let tokens: Vec<&str> = words(&lower).collect();
+    let text = text.replace("per cent", "percent");
+    let text = text.replace("Bps", "B/s").replace('/', " per ");
+    let tokens: Vec<String> = words(&text).map(lowercase).collect();
 
     let mut numbers = Vec::new();
     let mut spelled = SpelledNumber::default();
+    let mut before = Before::Word;
     for (i, token) in tokens.iter().enumerate() {
-        let next_is_scale = tokens
-            .get(i + 1)
-            .is_some_and(|next| lookup(&SCALES, next).is_some());
-        if let Some(value) = lookup(&CARDINALS, token) {
+        let next = tokens.get(i + 1).map_or("", String::as_str);
+        let next_is_scale = lookup(&SCALES, next).is_some();
+        // "5 second" is a time, but "twenty second" can be the 22nd.
+        let is_time = token == "second" && (before != Before::Word || spelled.has_ones());
+        // "30 years old" is only 30, and "the year 2000" is only 2000.
+        let is_age = matches!(token.as_str(), "year" | "years") && matches!(next, "old" | "olds");
+        let is_date = token == "year" && next.len() == 4 && next.parse::<u16>().is_ok();
+
+        if is_age || is_date {
+            continue;
+        } else if let Some(value) = lookup(&CARDINALS, token) {
             spelled.add(value);
-        } else if *token == "one" && (spelled.active || next_is_scale) {
+        } else if token == "one" && (spelled.active || next_is_scale) {
             spelled.add(1);
         } else if let Some(scale) = lookup(&SCALES, token) {
             spelled.scale(scale);
-        } else if let Some(value) = lookup(&ORDINALS, token) {
+        } else if let Some(value) = lookup(&ORDINALS, token).filter(|_| !is_time) {
             spelled.add(value);
             spelled.finish(&mut numbers);
+            before = Before::Word;
         } else {
+            if spelled.active {
+                before = Before::Number;
+            }
             spelled.finish(&mut numbers);
-            push_numeric(token, &mut numbers);
+            before = push_word(token, before, &mut numbers);
         }
     }
     spelled.finish(&mut numbers);
@@ -180,57 +251,92 @@ pub(crate) fn extract_numbers(text: &str) -> Vec<String> {
     numbers
 }
 
-fn push_numeric(token: &str, numbers: &mut Vec<String>) {
-    let bytes = token.as_bytes();
-    if bytes.len() == 2 && bytes[0] == b'q' && (b'1'..=b'4').contains(&bytes[1]) {
-        numbers.push(token.to_owned());
-        return;
+/// Adds the numbers and units that a word stands for, and tells what it was.
+fn push_word(word: &str, before: Before, numbers: &mut Vec<String>) -> Before {
+    match word {
+        "per" => return Before::Unit,
+        "degree" | "degrees" => return before,
+        // These are units only after a number or a unit, as "I am 30" shows.
+        "am" | "a.m" | "cup" | "m" | "ma" | "min" | "mo" | "ms" | "pm" | "p.m" | "s" | "v"
+        | "w"
+            if before == Before::Word =>
+        {
+            return Before::Word;
+        }
+        _ if !has_digit(word) => return push_units(word, before, numbers),
+        _ => {}
     }
 
-    let ordinal = ["st", "nd", "rd", "th"]
-        .iter()
-        .find_map(|suffix| token.strip_suffix(suffix));
-    if let Some(digits) = ordinal.filter(|digits| is_numeric(digits)) {
-        numbers.push(canonical(digits));
-        return;
+    let end = word.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')));
+    let (digits, suffix) = word.split_at(end.unwrap_or(word.len()));
+    let zeros = match suffix {
+        "k" => 3,
+        "m" => 6,
+        "b" => 9,
+        _ => 0,
+    };
+    let value = digits.replace(',', "");
+    let (whole, fraction) = value.split_once('.').unwrap_or((&value, ""));
+    if zeros > 0 && fraction.len() <= zeros && !fraction.contains('.') {
+        let scaled = canonical(&format!("{whole}{fraction:0<zeros$}"));
+        numbers.push(format!("{scaled} ?"));
+        return Before::Number;
     }
+    match suffix {
+        "" => {
+            push_digits(digits, numbers);
+            Before::Number
+        }
+        "st" | "nd" | "rd" | "th" => {
+            push_digits(digits, numbers);
+            Before::Word
+        }
+        _ if units(suffix).is_some() => {
+            push_digits(digits, numbers);
+            push_units(suffix, Before::Number, numbers)
+        }
+        // A name such as "b12" or "1080p". No digit may go unnoticed.
+        _ => {
+            numbers.push(word.to_owned());
+            Before::Word
+        }
+    }
+}
 
-    let scaled = [("k", 1e3), ("m", 1e6), ("b", 1e9)]
-        .iter()
-        .find_map(|(suffix, scale)| Some((token.strip_suffix(suffix)?, *scale)));
-    if let Some((digits, scale)) = scaled.filter(|(digits, _)| is_numeric(digits))
-        && let Ok(value) = digits.replace(',', "").parse::<f64>()
-    {
-        numbers.push(format!("{}", (value * scale).round() as u64));
-        return;
+fn push_units(word: &str, mut before: Before, numbers: &mut Vec<String>) -> Before {
+    let Some(units) = units(word) else {
+        return Before::Word;
+    };
+    for unit in units.split(' ') {
+        match numbers.last_mut() {
+            // "$5 monthly" is "$5 per month", not 5 months.
+            _ if unit == "per" => {}
+            Some(number) if before == Before::Number => {
+                *number = format!("{} {unit}", number.trim_end_matches(" ?"));
+            }
+            _ => numbers.push(unit.to_owned()),
+        }
+        before = Before::Unit;
     }
+    before
+}
 
-    if !is_numeric(token) {
-        return;
-    }
-    let groups: Vec<&str> = token.split(',').collect();
+fn push_digits(digits: &str, numbers: &mut Vec<String>) {
+    let groups: Vec<&str> = digits.split(',').collect();
     let thousands = groups[0].len() <= 3 && groups[1..].iter().all(|group| group.len() == 3);
     if thousands {
         numbers.push(canonical(&groups.concat()));
     } else {
-        numbers.extend(
-            groups
-                .iter()
-                .filter(|group| !group.is_empty())
-                .map(|group| canonical(group)),
-        );
+        let groups = groups.iter().filter(|group| !group.is_empty());
+        numbers.extend(groups.map(|group| canonical(group)));
     }
-}
-
-fn is_numeric(token: &str) -> bool {
-    token.starts_with(|c: char| c.is_ascii_digit())
-        && token
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
 }
 
 // Decimals stay as written, because version 3.10 is not version 3.1.
 fn canonical(digits: &str) -> String {
+    if digits.starts_with('.') {
+        return format!("0{digits}");
+    }
     if digits.contains('.') {
         return digits.to_owned();
     }
@@ -243,8 +349,10 @@ fn canonical(digits: &str) -> String {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
+    use veracache_core::Analyzer;
 
     use super::*;
+    use crate::{DateGuard, EnglishAnalyzer};
 
     fn numbers(text: &str) -> Vec<String> {
         extract_numbers(text)
@@ -265,11 +373,13 @@ mod tests {
 
     #[test]
     fn thousands_separators_and_suffixes() {
-        assert_eq!(numbers("10,000 meters"), ["10000"]);
-        assert_eq!(numbers("walk 10k"), ["10000"]);
-        assert_eq!(numbers("80K salary"), ["80000"]);
-        assert_eq!(numbers("1.5m users"), ["1500000"]);
-        assert_eq!(numbers("2b market"), ["2000000000"]);
+        assert_eq!(numbers("10,000 meters"), ["10000 m"]);
+        assert_eq!(numbers("walk 10k"), ["10000 ?"]);
+        assert_eq!(numbers("80K salary"), ["80000 ?"]);
+        assert_eq!(numbers("1.5m users"), ["1500000 ?"]);
+        assert_eq!(numbers("0.25k and .5k"), ["250 ?", "500 ?"]);
+        assert_eq!(numbers("1.2345k"), ["1.2345k"]);
+        assert_eq!(numbers("2b market"), ["2000000000 ?"]);
     }
 
     #[test]
@@ -303,7 +413,7 @@ mod tests {
         assert_eq!(numbers("two plus two"), ["2", "2"]);
         assert_eq!(numbers("five tips"), numbers("5 tips"));
         assert_eq!(numbers("a seven-day forecast"), numbers("a 7 day forecast"));
-        assert_eq!(numbers("twenty one days"), ["21"]);
+        assert_eq!(numbers("twenty one days"), ["21 day"]);
         assert_eq!(numbers("two hundred"), ["200"]);
         assert_eq!(numbers("one hundred"), ["100"]);
         assert_eq!(numbers("three thousand five hundred"), ["3500"]);
@@ -314,9 +424,170 @@ mod tests {
         assert!(numbers("which one is better").is_empty());
     }
 
+    /// Whether the guard accepts a pair, in both directions.
+    fn agree(a: &str, b: &str) -> bool {
+        let [a, b] = [a, b].map(|text| EnglishAnalyzer.analyze(text).unwrap());
+        assert_eq!(NumberGuard.check(&a, &b), NumberGuard.check(&b, &a));
+        NumberGuard.check(&a, &b).is_ok()
+    }
+
     #[test]
-    fn letters_with_digits_are_not_numbers() {
-        assert!(numbers("climb K2 in 3D with 5G and 100kPa").is_empty());
+    fn no_digit_is_skipped() {
+        for (a, b) in [
+            ("take 200mg", "take 800mg"),
+            ("vitamin B6", "vitamin B12"),
+            ("a 1080p screen", "a 720p screen"),
+            ("error E0282", "error E0308"),
+            ("is 5G ready", "is 4G ready"),
+            ("solve 2x + 1", "solve 3x + 1"),
+        ] {
+            assert!(!agree(a, b), "{a} / {b}");
+        }
+    }
+
+    #[test]
+    fn a_unit_is_the_same_in_any_spelling() {
+        for (a, b) in [
+            ("take 200mg", "take 200 milligrams"),
+            ("take 200 μg", "take 200 mcg"),
+            ("a 2kg chicken", "a chicken of 2 kilos"),
+            ("at 7am", "at 7 a.m."),
+            ("drive 60 mph", "drive 60 miles per hour"),
+            ("cycle at 60 km/h", "cycle at 60 kmph"),
+            ("a wind of 5 m/s", "a wind of 5 meters per second"),
+            ("16GB of RAM", "16 gigs of RAM"),
+            ("a 30s plank", "a plank for 30 seconds"),
+            ("100 m in 10 s", "100 meters in 10 seconds"),
+            ("my $5/mo plan", "my $5 a month plan"),
+            ("a 100 Mbps line", "a line with 100 megabits per second"),
+            ("a 5 mb file", "a 5 MB file"),
+            ("copy at 100 MBps", "copy at 100 MB/s"),
+            ("the 5 second rule", "the five second rule"),
+            ("a 10 second clip", "a ten second clip"),
+            ("a 25 second clip", "a twenty five second clip"),
+            ("800 mg of it a day", "800 mg of it daily"),
+            ("my $5/month plan", "my $5 monthly plan"),
+            ("in week 3", "in the third week"),
+            ("20°C in F", "20 degrees Celsius in Fahrenheit"),
+            ("15% of 200", "15 per cent of 200"),
+            ("a 500 sqft flat", "a flat of 500 square feet"),
+            ("a 60 kWh battery", "a battery of 60 kilowatt hours"),
+            ("five miles", "5 miles"),
+            ("Paris in 1 hour", "Paris in one hour"),
+            ("Paris in 1 hour", "Paris in an hour"),
+        ] {
+            assert!(agree(a, b), "{a} / {b}");
+        }
+    }
+
+    #[test]
+    fn another_unit_or_none_is_a_difference() {
+        for (a, b) in [
+            ("take 200 mg", "take 200 g"),
+            ("take 200mg", "take 200mcg"),
+            ("10 mg/kg for a child", "10 mg for a child"),
+            ("10 mg/l in water", "10 mg in water"),
+            ("fuel at 60 km/h", "fuel for 60 km"),
+            ("8 hours a day", "8 hours a week"),
+            ("800 mg a day", "800 mg"),
+            ("$50 a year", "$50"),
+            ("at 7 am", "at 7 pm"),
+            ("20 degrees C", "20 degrees F"),
+            ("raise it by 10%", "raise it by 10"),
+            ("week 8", "month 8"),
+            ("a 3 day trip", "a 3 city trip"),
+            ("500 sq ft", "500 ft"),
+            ("5 acres of land", "5 hectares of land"),
+            ("2 dozen eggs", "2 eggs"),
+            ("take 1 g of it", "take it"),
+            ("Paris in 1 hour", "Paris in one day"),
+            ("a shock of 2 mA", "a shock of 2 A"),
+            ("8 bytes", "8 bits"),
+            ("10 GB at 100 Mb/s", "10 GB at 100 MB/s"),
+            ("10 GB at 100 Mbps", "10 GB at 100 MBps"),
+            ("a 5 Kb file", "a 5 KB file"),
+            ("a 5 mW laser", "a 5 MW laser"),
+            ("12 px", "12 pt"),
+            ("'sixty' in French", "'seventy' in French"),
+        ] {
+            assert!(!agree(a, b), "{a} / {b}");
+        }
+    }
+
+    #[test]
+    fn a_unit_belongs_to_its_number() {
+        for (a, b) in [
+            ("5 mg for 3 days", "3 mg for 5 days"),
+            ("2 tablets of 5 mg", "5 tablets of 2 mg"),
+            ("in week 3", "in 3 weeks"),
+            ("in my 3rd month", "in 3 months"),
+            ("in my third month", "in 3 months"),
+            ("2 and a half hours", "2 hours"),
+        ] {
+            assert!(!agree(a, b), "{a} / {b}");
+        }
+    }
+
+    #[test]
+    fn units_without_a_number_differ_only_from_other_units() {
+        for (a, b) in [
+            ("days until Christmas", "hours until Christmas"),
+            ("learn it in a week", "learn it in a month"),
+            ("feet in a mile", "yards in a mile"),
+        ] {
+            assert!(!agree(a, b), "{a} / {b}");
+        }
+        for (a, b) in [
+            ("how many days until Christmas", "how long until Christmas"),
+            ("healthy everyday habits", "healthy daily habits"),
+            ("one day in Rome", "a day in Rome"),
+        ] {
+            assert!(agree(a, b), "{a} / {b}");
+        }
+        assert!(!agree("what is xⁿ", "what is x"));
+    }
+
+    #[test]
+    fn a_leading_point_is_a_decimal_point() {
+        assert!(agree("take .5 mg", "take 0.5mg"));
+        assert!(!agree("take .5 mg", "take 5 mg"));
+        assert!(agree("wait ...5", "wait 5"));
+    }
+
+    #[test]
+    fn words_that_only_look_like_units_are_ignored() {
+        for (a, b) in [
+            ("I'm 30", "I am 30 years old"),
+            ("gifts for 30 year olds", "gifts at age 30"),
+            ("in the year 2000", "in 2000"),
+            ("2023's best movie", "best movie of 2023"),
+            ("2023’s best movie", "best movie of 2023"),
+            ("India v Australia in 2023", "India vs Australia in 2023"),
+            ("MS Word 2016", "Microsoft Word 2016"),
+            ("the min of 3 numbers", "the minimum of 3 numbers"),
+        ] {
+            assert!(agree(a, b), "{a} / {b}");
+        }
+        assert!(!agree("an 18 month old", "an 18 year old"));
+    }
+
+    #[test]
+    fn a_short_form_leaves_its_unit_open() {
+        for (a, b) in [
+            ("walk 10k", "a 10,000 meter walk"),
+            ("walk 10k meters", "a 10,000 meter walk"),
+            ("a salary of 80k", "a salary of 80,000"),
+        ] {
+            assert!(agree(a, b), "{a} / {b}");
+        }
+        for (a, b) in [
+            ("walk 10k", "walk 10,000 meters a day"),
+            ("80k a month", "80k a week"),
+            ("walk 10k", "walk 10,000 or 20,000"),
+            ("walk 10k meters", "walk 10k feet"),
+        ] {
+            assert!(!agree(a, b), "{a} / {b}");
+        }
     }
 
     #[test]
@@ -359,6 +630,26 @@ mod tests {
         #[test]
         fn order_does_not_matter(a in 0u32..1_000, b in 0u32..1_000) {
             prop_assert_eq!(numbers(&format!("{a} {b}")), numbers(&format!("{b} {a}")));
+        }
+
+        // The promise of this guard: 200mg never gets the answer about 800mg.
+        #[test]
+        fn no_changed_digit_goes_unnoticed(
+            text in "([0-9]{1,3}[a-zA-Z%.,/' -]{0,4}){1,5}",
+            at in any::<prop::sample::Index>(),
+            step in 1u8..10,
+        ) {
+            let digits: Vec<_> = (0..text.len())
+                .filter(|&i| text.as_bytes()[i].is_ascii_digit())
+                .collect();
+            let mut changed = text.clone().into_bytes();
+            let digit = &mut changed[*at.get(&digits)];
+            *digit = b'0' + (*digit - b'0' + step) % 10;
+            let changed = String::from_utf8(changed).unwrap();
+
+            let [a, b] = [&text, &changed].map(|text| EnglishAnalyzer.analyze(text).unwrap());
+            let noticed = NumberGuard.check(&a, &b).is_err() || DateGuard.check(&a, &b).is_err();
+            prop_assert!(noticed, "{text:?} / {changed:?}");
         }
 
         #[test]

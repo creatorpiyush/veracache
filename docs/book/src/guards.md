@@ -4,13 +4,15 @@ Every candidate above the similarity threshold must pass all of them.
 
 | Guard | Rejects when | Example |
 |---|---|---|
-| `number` | the numbers differ, in digits or words, powers and fractions included | revenue in Q2 / revenue in Q3 |
+| `number` | the numbers or their units differ, in digits or words, powers and fractions included | 5 mg for 3 days / 3 mg for 5 days |
 | `date` | the dates differ, including words like *today* | weather today / weather tomorrow |
 | `negation` | only one side is negated | recipe with nuts / recipe without nuts |
 | `direction` | directions conflict | trains from Rome to Milan / trains from Milan to Rome |
 | `entity` | names conflict | capital of France / capital of Germany |
 | `quote` | quoted text or code differs | what does `ls -a` do / what does `ls -l` do |
 | `length_ratio` | one prompt is much longer | a question / the same question with ten conditions |
+
+Numbers are compared with their units: `200mg` matches "200 milligrams", but not `800mg` or `200 g`. Next to a number, a unit on only one side counts as a difference too: "800 mg a day" does not match "800 mg". That also separates some questions that mean the same, such as "how long do 6 eggs take" and "how many minutes do 6 eggs take". Without any number, only two different units do: "how many days until Christmas" matches "how long until Christmas", but not "how many hours until Christmas".
 
 They compare features extracted from the text, not meaning. That makes them fast and predictable, and it means they miss things. See [Limits](limits.md).
 

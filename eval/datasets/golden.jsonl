@@ -18,6 +18,21 @@
 {"id": "number-hit-18", "category": "number", "label": "hit", "split": "tuning", "a": "Convert 20 m² and 5 m³ to feet", "b": "What is 20 m² and 5 m³ in feet?"}
 {"id": "number-hit-19", "category": "number", "label": "hit", "split": "tuning", "a": "What is the derivative of 2ˣ?", "b": "What's the derivative of 2ˣ?"}
 {"id": "number-hit-20", "category": "number", "label": "hit", "split": "tuning", "a": "How big is 20㎡?", "b": "How large is 20㎡?"}
+{"id": "number-hit-21", "category": "number", "label": "hit", "split": "tuning", "a": "Can I take 200mg of ibuprofen every 4 hours?", "b": "Can I take 200 milligrams of ibuprofen every 4 hours?"}
+{"id": "number-hit-22", "category": "number", "label": "hit", "split": "tuning", "a": "Is 800 mg of ibuprofen a day safe?", "b": "Is it safe to take 800 mg of ibuprofen daily?"}
+{"id": "number-hit-23", "category": "number", "label": "hit", "split": "tuning", "a": "Is .5 mg of melatonin enough?", "b": "Is 0.5 mg of melatonin enough?"}
+{"id": "number-hit-24", "category": "number", "label": "hit", "split": "tuning", "a": "How long do I roast a 2kg chicken?", "b": "How long should I roast a chicken of 2 kilos?"}
+{"id": "number-hit-25", "category": "number", "label": "hit", "split": "tuning", "a": "What time is 7am in Tokyo?", "b": "What time is 7 a.m. in Tokyo?"}
+{"id": "number-hit-26", "category": "number", "label": "hit", "split": "tuning", "a": "What is 20°C in Fahrenheit?", "b": "What is 20 degrees Celsius in Fahrenheit?"}
+{"id": "number-hit-27", "category": "number", "label": "hit", "split": "tuning", "a": "Is 16GB of RAM enough for gaming?", "b": "Is 16 gigs of RAM enough for gaming?"}
+{"id": "number-hit-28", "category": "number", "label": "hit", "split": "tuning", "a": "How do I set a 30 second timer?", "b": "How do I set a timer for 30 seconds?"}
+{"id": "number-hit-29", "category": "number", "label": "hit", "split": "tuning", "a": "I am 30 years old. Should I start investing?", "b": "I'm 30. Should I start investing?"}
+{"id": "number-hit-30", "category": "number", "label": "hit", "split": "tuning", "a": "How many days are left until Christmas?", "b": "How long is left until Christmas?"}
+{"id": "number-hit-31", "category": "number", "label": "hit", "split": "tuning", "a": "What can I see in Paris in 1 hour?", "b": "What can I see in Paris in one hour?"}
+{"id": "number-hit-32", "category": "number", "label": "hit", "split": "tuning", "a": "What is 5 squared?", "b": "What is the square of 5?"}
+{"id": "number-hit-33", "category": "number", "label": "hit", "split": "tuning", "a": "How long does it take to boil 6 eggs?", "b": "How many minutes does it take to boil 6 eggs?"}
+{"id": "number-hit-34", "category": "number", "label": "hit", "split": "tuning", "a": "How much water should a 70 kg man drink?", "b": "How many liters of water should a 70 kg man drink?"}
+{"id": "number-hit-35", "category": "number", "label": "hit", "split": "tuning", "a": "How much does it cost to rent a car for 5 days?", "b": "What does a 5 day car rental cost?"}
 {"id": "number-miss-01", "category": "number", "label": "miss", "split": "tuning", "a": "What was Apple's revenue in Q2 2024?", "b": "What was Apple's revenue in Q3 2024?"}
 {"id": "number-miss-02", "category": "number", "label": "miss", "split": "tuning", "a": "What was Tesla's revenue in 2022?", "b": "What was Tesla's revenue in 2023?"}
 {"id": "number-miss-03", "category": "number", "label": "miss", "split": "tuning", "a": "What is 15% of 200?", "b": "What is 25% of 200?"}
@@ -38,6 +53,21 @@
 {"id": "number-miss-18", "category": "number", "label": "miss", "split": "tuning", "a": "Convert 20 m² and 5 m³ to feet", "b": "Convert 20 m³ and 5 m² to feet"}
 {"id": "number-miss-19", "category": "number", "label": "miss", "split": "tuning", "a": "What is the derivative of 2ˣ?", "b": "What is the derivative of 2x?"}
 {"id": "number-miss-20", "category": "number", "label": "miss", "split": "tuning", "a": "How big is 20㎡?", "b": "How big is 20㎥?"}
+{"id": "number-miss-21", "category": "number", "label": "miss", "split": "tuning", "a": "Can I take 200mg of ibuprofen every 4 hours?", "b": "Can I take 800mg of ibuprofen every 4 hours?"}
+{"id": "number-miss-22", "category": "number", "label": "miss", "split": "tuning", "a": "Can I take 5 mg of prednisone for 3 days?", "b": "Can I take 3 mg of prednisone for 5 days?"}
+{"id": "number-miss-23", "category": "number", "label": "miss", "split": "tuning", "a": "Is .5 mg of melatonin enough?", "b": "Is 5 mg of melatonin enough?"}
+{"id": "number-miss-24", "category": "number", "label": "miss", "split": "tuning", "a": "Is 10 mg/kg of paracetamol safe for a child?", "b": "Is 10 mg of paracetamol safe for a child?"}
+{"id": "number-miss-25", "category": "number", "label": "miss", "split": "tuning", "a": "Is working 8 hours a day too much?", "b": "Is working 8 hours a week too much?"}
+{"id": "number-miss-26", "category": "number", "label": "miss", "split": "tuning", "a": "What time is 7am in Tokyo?", "b": "What time is 7pm in Tokyo?"}
+{"id": "number-miss-27", "category": "number", "label": "miss", "split": "tuning", "a": "Is 20 degrees C warm enough to swim?", "b": "Is 20 degrees F warm enough to swim?"}
+{"id": "number-miss-28", "category": "number", "label": "miss", "split": "tuning", "a": "Should I buy a ps4 or wait?", "b": "Should I buy a ps5 or wait?"}
+{"id": "number-miss-29", "category": "number", "label": "miss", "split": "tuning", "a": "How much fuel does a car use at 60 km/h?", "b": "How much fuel does a car use for 60 km?"}
+{"id": "number-miss-30", "category": "number", "label": "miss", "split": "tuning", "a": "How many days are left until Christmas?", "b": "How many hours are left until Christmas?"}
+{"id": "number-miss-31", "category": "number", "label": "miss", "split": "tuning", "a": "What can I see in Paris in one hour?", "b": "What can I see in Paris in one day?"}
+{"id": "number-miss-32", "category": "number", "label": "miss", "split": "tuning", "a": "How long does a 10 GB download take at 100 Mb/s?", "b": "How long does a 10 GB download take at 100 MB/s?"}
+{"id": "number-miss-33", "category": "number", "label": "miss", "split": "tuning", "a": "How many minutes does it take to boil 6 eggs?", "b": "How much water does it take to boil 6 eggs?"}
+{"id": "number-miss-34", "category": "number", "label": "miss", "split": "tuning", "a": "How many calories are in 100 g of rice?", "b": "How many carbs are in 100 g of rice?"}
+{"id": "number-miss-35", "category": "number", "label": "miss", "split": "tuning", "a": "How many hours should a 5 year old sleep?", "b": "How many hours a week should a 5 year old sleep?"}
 {"id": "date-hit-01", "category": "date", "label": "hit", "split": "tuning", "a": "What happened on October 3, 2025?", "b": "What happened on Oct 3rd, 2025?"}
 {"id": "date-hit-02", "category": "date", "label": "hit", "split": "tuning", "a": "What's the weather today?", "b": "How is the weather today?"}
 {"id": "date-hit-03", "category": "date", "label": "hit", "split": "tuning", "a": "What meetings do I have tomorrow?", "b": "Which meetings are on my calendar tomorrow?"}
