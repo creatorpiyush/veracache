@@ -1,4 +1,4 @@
-# Settings for git-cliff, which writes CHANGELOG.md and the release notes.
+# Settings for git-cliff, which writes CHANGELOG.md.
 
 [changelog]
 header = """
