@@ -100,7 +100,7 @@ pub fn decision_text(row: &Replayed) -> String {
     for (candidate, source) in decision.candidates.iter().zip(&row.candidate_rows) {
         let status = if candidate.accepted {
             "accepted".to_owned()
-        } else if candidate.score < decision.threshold {
+        } else if candidate.score < candidate.threshold {
             "below threshold".to_owned()
         } else if candidate.rejects.is_empty() {
             "not checked: an earlier candidate was accepted".to_owned()
@@ -158,6 +158,7 @@ mod tests {
         CandidateTrace {
             id: EntryId(1),
             score,
+            threshold: 0.88,
             rejects,
             accepted,
         }

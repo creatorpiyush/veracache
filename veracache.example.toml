@@ -55,6 +55,12 @@ max_entries = 100000                # a full store drops its oldest entries
 # kind = "pgvector"                 # several proxies can share it
 # url = "postgres://user:password@localhost/veracache"
 
+# Learn a stricter or looser threshold for each entry, from feedback and from
+# upstream's answers to near misses. Not set by default.
+# [cache.adaptive]
+# target_error = 0.02               # highest acceptable share of wrong hits
+# floor = 0.8                       # never relax below this similarity
+
 # Overrides for one model. Not set by default.
 # [cache.routes."gpt-4o-mini"]
 # threshold = 0.92

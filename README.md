@@ -38,6 +38,7 @@ If veracache cannot show a hit is safe, it treats it as a miss. A miss costs a l
 - **Local embedding**: runs bge-small-en-v1.5 in-process, offline once the model is downloaded.
 - **Remote embedding**: any OpenAI-compatible `/embeddings` API.
 - **Four stores**: in memory, SQLite, Redis, or Postgres with pgvector. All pass one test suite and support TTL and delete by tag, version, or age.
+- **Adaptive thresholds**, off by default: each entry gets stricter after a wrong hit, and looser once enough answers have proven right. [How it works](docs/adaptive-thresholds.md).
 - **No-text mode**: `store_prompt_text = false` keeps prompts out of the store. Guards need the text, so only exact matches hit in this mode.
 - **Fails open**: if the store or embedder fails, the request is a miss, not an error.
 - **OpenAI-compatible proxy**: `veracache serve` answers repeats of `/v1/chat/completions` and `/v1/completions` from the cache, streaming included, and passes everything else through.
@@ -221,12 +222,13 @@ These are early numbers from an Apple M4 Pro, with synthetic vectors and a fake 
 | 4 | OpenAI-compatible proxy | Done |
 | 5 | SQLite, Redis, and pgvector backends | Done |
 | 6 | Node and Python packages | Done |
-| 7 | Adaptive per-entry thresholds | Next |
-| 8 | v0.1 launch | Planned |
+| 7 | Adaptive per-entry thresholds | Done |
+| 8 | v0.1 launch | Next |
 
 ## Documentation
 
 - [ARCH.md](ARCH.md): system design
+- [Adaptive thresholds](docs/adaptive-thresholds.md): the math, and what it does not guarantee
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute
 
 ## License
