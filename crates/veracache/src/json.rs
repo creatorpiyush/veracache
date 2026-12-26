@@ -136,8 +136,8 @@ impl JsonCache {
             exact_only: owned.request.exact_only,
             min_threshold: owned.request.min_threshold,
         };
-        let (_, hit) = self.0.decide_with(&owned.as_request(), options).await;
-        Ok(hit.map(|hit| {
+        let lookup = self.0.decide_with(&owned.as_request(), options).await;
+        Ok(lookup.hit.map(|hit| {
             json!({
                 "response": String::from_utf8_lossy(&hit.entry.response),
                 "score": hit.score,

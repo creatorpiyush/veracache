@@ -1,6 +1,6 @@
 # Architecture: veracache
 
-Status: partly built. The lookup pipeline with guards, the English language check, decision records, both embedders, all four stores, the proxy, all CLI commands, and the Node and Python packages exist. Everything else here is design.
+Status: built, except for the reranker, which is only a trait.
 
 ## 1. Overview
 
@@ -127,6 +127,8 @@ none survive ──────────────────────�
 Only the exact path skips guards, because the text is identical after normalization. That is why exact hashing preserves case: "Turkey" and "turkey" must not collide.
 
 Guards run in full on the survivors so the trace can report every reject reason. They are synchronous and cheap, since features are precomputed.
+
+The threshold is the most specific one: learned for the entry, then set for the route, then global. A caller can raise it for one lookup, never lower it. Learning is off by default. When it is on, a miss also returns its near misses, the entries that passed every guard but were not similar enough. The proxy compares their answers with upstream's and records the result as evidence on each entry. See [docs/adaptive-thresholds.md](docs/adaptive-thresholds.md).
 
 ## 6. Write path
 

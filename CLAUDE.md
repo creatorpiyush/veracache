@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Early development: exact and semantic lookup, guards, the English language check (other languages get exact matches only), decision records, both embedders, all stores (memory, SQLite, Redis, pgvector), the eval CLI (`eval`, `replay`, `inspect`), the proxy (`serve`), and the Node and Python packages work. Adaptive thresholds are not built. The design is in `ARCH.md`.
+Early development: exact and semantic lookup, guards, the English language check (other languages get exact matches only), decision records, both embedders, all stores (memory, SQLite, Redis, pgvector), the eval CLI (`eval`, `replay`, `inspect`), the proxy (`serve`), and the Node and Python packages, and adaptive thresholds (off by default; the math is in `docs/adaptive-thresholds.md`) work. Nothing is published yet. The design is in `ARCH.md`.
 
 ## What this is
 

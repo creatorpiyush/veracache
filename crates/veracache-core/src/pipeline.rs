@@ -7,9 +7,9 @@ use serde_json::Value;
 
 use crate::context::is_system;
 use crate::{
-    Analyzed, Analyzer, CacheEntry, ChatMessage, ContextMode, DeleteFilter, Embedder, EntryId,
-    Error, Feedback, Guard, LanguageCheck, Namespace, NamespaceParts, RejectReason, ResponseMeta,
-    Result, VectorStore, context_fingerprint, key_hash, normalize, tenant_hash,
+    Adaptive, Analyzed, Analyzer, CacheEntry, ChatMessage, ContextMode, DeleteFilter, Embedder,
+    EntryId, Error, Feedback, Guard, LanguageCheck, Namespace, NamespaceParts, RejectReason,
+    ResponseMeta, Result, VectorStore, context_fingerprint, key_hash, normalize, tenant_hash,
 };
 
 /// Lookup settings.
@@ -28,6 +28,9 @@ pub struct CacheConfig {
     /// up the protection guards provide. Entries stored with text are still
     /// guarded.
     pub unguarded: bool,
+    /// Learns a threshold for each entry from feedback. `None` keeps the
+    /// configured thresholds.
+    pub adaptive: Option<Adaptive>,
 }
 
 impl Default for CacheConfig {
@@ -38,6 +41,7 @@ impl Default for CacheConfig {
             context_mode: ContextMode::default(),
             store_text: true,
             unguarded: false,
+            adaptive: None,
         }
     }
 }
@@ -94,6 +98,20 @@ pub struct Hit {
     pub exact: bool,
 }
 
+/// The result of [`Cache::decide_with`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lookup {
+    /// How the decision was reached.
+    pub decision: Decision,
+    /// The entry to serve. `None` means call upstream.
+    pub hit: Option<Hit>,
+    /// On a miss with adaptive thresholds, the entries that passed every guard
+    /// and were only not similar enough. Compare their responses with
+    /// upstream's and report each result through [`Cache::feedback`]. Without
+    /// such reports a threshold never relaxes.
+    pub near_misses: Vec<Hit>,
+}
+
 /// What one candidate went through during a lookup.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CandidateTrace {
@@ -101,6 +119,8 @@ pub struct CandidateTrace {
     pub id: EntryId,
     /// Similarity to the query.
     pub score: f32,
+    /// Similarity this candidate needed.
+    pub threshold: f32,
     /// Every guard rejection. Empty if guards did not run or all passed.
     pub rejects: Vec<RejectReason>,
     /// Whether this candidate became the hit.
@@ -129,7 +149,7 @@ pub enum Outcome {
 /// The record of one lookup. Holds no response bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decision {
-    /// Similarity threshold applied.
+    /// Similarity threshold, before anything learned for one entry.
     pub threshold: f32,
     /// Candidates from vector search, best score first.
     pub candidates: Vec<CandidateTrace>,
@@ -202,16 +222,14 @@ impl Cache {
 
     /// Looks up a request and reports how the decision was reached.
     pub async fn decide(&self, request: &CacheRequest<'_>) -> (Decision, Option<Hit>) {
-        self.decide_with(request, LookupOptions::default()).await
+        let lookup = self.decide_with(request, LookupOptions::default()).await;
+        (lookup.decision, lookup.hit)
     }
 
     /// Like [`Cache::decide`], with settings for this lookup only.
-    pub async fn decide_with(
-        &self,
-        request: &CacheRequest<'_>,
-        options: LookupOptions,
-    ) -> (Decision, Option<Hit>) {
-        let (decision, hit) = self.run(request, options).await;
+    pub async fn decide_with(&self, request: &CacheRequest<'_>, options: LookupOptions) -> Lookup {
+        let lookup = self.run(request, options).await;
+        let decision = &lookup.decision;
         tracing::debug!(
             target: "veracache::decision",
             threshold = decision.threshold,
@@ -219,41 +237,30 @@ impl Cache {
             candidates = ?decision.candidates,
             "lookup",
         );
-        (decision, hit)
+        lookup
     }
 
-    // Most specific first: route, then global. A caller can only raise it.
-    fn threshold(&self, route: &str, options: LookupOptions) -> f32 {
-        let configured = self.route_thresholds.get(route);
+    async fn run(&self, request: &CacheRequest<'_>, options: LookupOptions) -> Lookup {
+        let configured = self.route_thresholds.get(request.route);
         let configured = *configured.unwrap_or(&self.config.threshold);
-        // f32::max ignores NaN, so a NaN from a caller changes nothing.
-        configured.max(options.min_threshold.unwrap_or(configured))
-    }
-
-    async fn run(
-        &self,
-        request: &CacheRequest<'_>,
-        options: LookupOptions,
-    ) -> (Decision, Option<Hit>) {
-        let mut decision = Decision {
-            threshold: self.threshold(request.route, options),
-            candidates: Vec::new(),
-            outcome: Outcome::Bypassed,
+        let mut lookup = Lookup {
+            decision: Decision {
+                threshold: at_least(configured, options),
+                candidates: Vec::new(),
+                outcome: Outcome::Bypassed,
+            },
+            hit: None,
+            near_misses: Vec::new(),
         };
         let Some(key) = self.key(request) else {
-            return (decision, None);
+            return lookup;
         };
-        let guards = self.route_guards.get(request.route);
-        let guards = guards.unwrap_or(&self.guards);
-        let hit = match self.lookup(&key, guards, options, &mut decision).await {
-            Ok(hit) => hit,
-            Err(error) => {
-                self.errors.fetch_add(1, Ordering::Relaxed);
-                decision.outcome = Outcome::Failed(error.to_string());
-                None
-            }
-        };
-        (decision, hit)
+        let searched = self.search(&key, request.route, configured, options, &mut lookup);
+        if let Err(error) = searched.await {
+            self.errors.fetch_add(1, Ordering::Relaxed);
+            lookup.decision.outcome = Outcome::Failed(error.to_string());
+        }
+        lookup
     }
 
     /// Stores an upstream response. Uncacheable conversations are skipped.
@@ -342,68 +349,81 @@ impl Cache {
         })
     }
 
-    async fn lookup(
+    async fn search(
         &self,
         key: &Key,
-        guards: &[Arc<dyn Guard>],
+        route: &str,
+        configured: f32,
         options: LookupOptions,
-        decision: &mut Decision,
-    ) -> Result<Option<Hit>> {
+        lookup: &mut Lookup,
+    ) -> Result<()> {
+        let decision = &mut lookup.decision;
         if let Some(entry) = self.store.get_exact(&key.namespace, &key.key_hash).await? {
             decision.outcome = Outcome::ExactHit;
-            return Ok(Some(Hit {
+            lookup.hit = Some(Hit {
                 entry,
                 score: 1.0,
                 exact: true,
-            }));
+            });
+            return Ok(());
         }
-
+        decision.outcome = Outcome::Miss;
         if options.exact_only {
-            decision.outcome = Outcome::Miss;
-            return Ok(None);
+            return Ok(());
         }
 
         let query = self.analyzer.analyze(&key.normalized)?;
         if !query.language.is_supported() {
             self.language_refusals.fetch_add(1, Ordering::Relaxed);
             decision.outcome = Outcome::Unsupported(query.language);
-            return Ok(None);
+            return Ok(());
         }
+        let guards = self.route_guards.get(route).unwrap_or(&self.guards);
         let vector = self.embed(&key.normalized).await?;
         let candidates = self
             .store
             .search(&key.namespace, &vector, self.config.k)
             .await?;
 
-        let mut hit = None;
         for candidate in candidates {
-            let eligible = hit.is_none() && candidate.score >= decision.threshold;
-            let rejects = if eligible {
+            // Most specific first: the entry's own, then its route's, then the
+            // global one. A caller can only raise it.
+            let learned = self.config.adaptive.map_or(configured, |adaptive| {
+                adaptive.threshold(configured, &candidate.entry.evidence)
+            });
+            let threshold = at_least(learned, options);
+            let is_near = |a: Adaptive| (a.floor..learned).contains(&candidate.score);
+            let near = self.config.adaptive.is_some_and(is_near);
+            let open = lookup.hit.is_none();
+            let rejects = if open && (near || candidate.score >= threshold) {
                 self.rejects(&query, &candidate.entry, guards)
             } else {
                 Vec::new()
             };
-            let accepted = eligible && rejects.is_empty();
+            let passed = open && rejects.is_empty();
+            let accepted = passed && candidate.score >= threshold;
             decision.candidates.push(CandidateTrace {
                 id: candidate.entry.id,
                 score: candidate.score,
+                threshold,
                 rejects,
                 accepted,
             });
+            let found = Hit {
+                entry: candidate.entry,
+                score: candidate.score,
+                exact: false,
+            };
             if accepted {
-                hit = Some(Hit {
-                    entry: candidate.entry,
-                    score: candidate.score,
-                    exact: false,
-                });
+                decision.outcome = Outcome::SemanticHit;
+                lookup.hit = Some(found);
+                // There will be no upstream answer to compare them with.
+                lookup.near_misses.clear();
+            } else if passed && near {
+                lookup.near_misses.push(found);
             }
         }
-        decision.outcome = if hit.is_some() {
-            Outcome::SemanticHit
-        } else {
-            Outcome::Miss
-        };
-        Ok(hit)
+        Ok(())
     }
 
     // A candidate that cannot be checked is rejected, never assumed safe. All
@@ -487,6 +507,11 @@ impl Cache {
     }
 }
 
+// f32::max ignores NaN, so a NaN from a caller changes nothing.
+fn at_least(threshold: f32, options: LookupOptions) -> f32 {
+    threshold.max(options.min_threshold.unwrap_or(threshold))
+}
+
 // Stored vectors are normalized so that dot product is cosine similarity.
 fn unit_vector(mut vector: Vec<f32>) -> Result<Vec<f32>> {
     let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
@@ -515,7 +540,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{Candidate, DeleteFilter, Feedback};
+    use crate::{Candidate, DeleteFilter, Evidence, Feedback};
 
     #[derive(Default)]
     struct FakeEmbedder {
@@ -891,11 +916,16 @@ mod tests {
         };
 
         let query = [msg("user", "hi")];
-        let (decision, hit) = harness.cache.decide_with(&request(&query), options).await;
+        let Lookup { decision, hit, .. } =
+            harness.cache.decide_with(&request(&query), options).await;
         assert_eq!((decision.outcome, hit), (Outcome::Miss, None));
         assert_eq!(harness.embed_calls(), 1, "only the store embedded");
 
-        let (decision, _) = harness.cache.decide_with(&request(&stored), options).await;
+        let decision = harness
+            .cache
+            .decide_with(&request(&stored), options)
+            .await
+            .decision;
         assert_eq!(decision.outcome, Outcome::ExactHit);
     }
 
@@ -917,7 +947,8 @@ mod tests {
                 min_threshold,
                 ..LookupOptions::default()
             };
-            let (decision, hit) = harness.cache.decide_with(&request(&query), options).await;
+            let Lookup { decision, hit, .. } =
+                harness.cache.decide_with(&request(&query), options).await;
             assert_eq!(decision.threshold, applied, "{min_threshold:?}");
             assert_eq!(hit.is_some(), hits, "{min_threshold:?}");
         }
@@ -993,6 +1024,70 @@ mod tests {
             assert_eq!(decision.threshold, applied, "{route}");
             assert_eq!(hit.is_some(), hits, "{route}");
         }
+    }
+
+    fn adaptive() -> CacheConfig {
+        CacheConfig {
+            adaptive: Some(Adaptive {
+                target_error: 0.05,
+                floor: 0.80,
+            }),
+            ..CacheConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_entrys_learned_threshold_comes_before_its_routes() {
+        let mut harness = Harness::new(adaptive());
+        harness.cache = harness.cache.with_route_threshold("strict", 0.95);
+        harness.set(&request(&[msg("user", "hello")])).await;
+        let query = [msg("user", "hi")];
+        for (route, (level, correct, wrong), score, threshold, hits) in [
+            ("", (90, 0, 1), 0.90, 0.91, false),
+            ("", (85, 100, 0), 0.86, 0.85, true),
+            ("strict", (94, 200, 0), 0.94, 0.94, true),
+        ] {
+            harness.store.entries.lock().unwrap()[0].evidence = vec![Evidence {
+                level,
+                correct,
+                wrong,
+            }];
+            *harness.store.score.lock().unwrap() = score;
+            let request = CacheRequest {
+                route,
+                ..request(&query)
+            };
+            let (decision, hit) = harness.cache.decide(&request).await;
+            assert_eq!(decision.candidates[0].threshold, threshold, "{score}");
+            assert_eq!(hit.is_some(), hits, "{score}");
+
+            let options = LookupOptions {
+                min_threshold: Some(0.99),
+                ..LookupOptions::default()
+            };
+            let strict = harness.cache.decide_with(&request, options).await;
+            assert_eq!(strict.hit, None, "a caller can still ask for more");
+        }
+    }
+
+    #[tokio::test]
+    async fn near_misses_pass_every_guard_but_not_the_threshold() {
+        let near_misses = async |config, score| {
+            let harness = Harness::guarded(config, vec![VetoWord::new("blocked")]);
+            stored_with_score(&harness, &["blocked one", "safe two"]).await;
+            *harness.store.score.lock().unwrap() = score;
+            let query = [msg("user", "query")];
+            let options = LookupOptions::default();
+            let lookup = harness.cache.decide_with(&request(&query), options).await;
+            let near = lookup.near_misses.into_iter();
+            near.map(|near| near.entry.prompt_text.unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(near_misses(adaptive(), 0.85).await, ["safe two"]);
+        assert!(near_misses(adaptive(), 0.79).await.is_empty(), "too far");
+        assert!(near_misses(adaptive(), 0.90).await.is_empty(), "a hit");
+        let off = CacheConfig::default();
+        assert!(near_misses(off, 0.85).await.is_empty());
     }
 
     #[tokio::test]
@@ -1325,12 +1420,14 @@ mod tests {
                     CandidateTrace {
                         id: ids[0],
                         score: 0.9,
+                        threshold: decision.threshold,
                         rejects: vec![RejectReason::new("veto_word", "blocked")],
                         accepted: false,
                     },
                     CandidateTrace {
                         id: ids[1],
                         score: 0.9,
+                        threshold: decision.threshold,
                         rejects: Vec::new(),
                         accepted: true,
                     },

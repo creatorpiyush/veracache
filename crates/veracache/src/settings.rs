@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use veracache_core::{
-    Cache, CacheConfig, ContextMode, Embedder, Error, Guard, Result, VectorStore,
+    Adaptive, Cache, CacheConfig, ContextMode, Embedder, Error, Guard, Result, VectorStore,
 };
 use veracache_embed::{CachedEmbedder, RemoteConfig, RemoteEmbedder};
 use veracache_guard::{EnglishAnalyzer, LengthRatioGuard, default_guards};
@@ -50,6 +50,8 @@ pub struct Settings {
     /// Lets entries stored without their prompt hit on similarity alone. This
     /// gives up the protection against wrong answers, so it is off by default.
     pub allow_unguarded_hits: bool,
+    /// Learns a threshold for each entry from feedback. Off by default.
+    pub adaptive: Option<Adaptive>,
     /// Overrides by route. The proxy uses the model name as the route.
     pub routes: BTreeMap<String, RouteSettings>,
 }
@@ -65,6 +67,7 @@ impl Default for Settings {
             store: StoreSettings::default(),
             store_prompt_text: config.store_text,
             allow_unguarded_hits: config.unguarded,
+            adaptive: config.adaptive,
             routes: BTreeMap::new(),
         }
     }
@@ -193,6 +196,14 @@ impl Settings {
                 "allow_unguarded_hits only applies when store_prompt_text is false".into(),
             ));
         }
+        if let Some(adaptive) = self.adaptive {
+            if !(adaptive.target_error > 0.0 && adaptive.target_error <= 0.5) {
+                return Err(Error::Config(
+                    "adaptive.target_error must be above 0 and at most 0.5".into(),
+                ));
+            }
+            check_threshold("adaptive.floor", adaptive.floor)?;
+        }
         for (route, settings) in &self.routes {
             if let Some(threshold) = settings.threshold {
                 check_threshold(&format!("routes.{route}.threshold"), threshold)?;
@@ -293,6 +304,7 @@ impl Settings {
             },
             store_text: self.store_prompt_text,
             unguarded: self.allow_unguarded_hits,
+            adaptive: self.adaptive,
         };
         let mut cache = Cache::new(
             Arc::new(CachedEmbedder::new(embedder, EMBEDDING_LRU)),
@@ -376,6 +388,14 @@ mod tests {
             (
                 json!({"store": {"kind": "memory", "max_entries": 0}}),
                 "store.max_entries must be",
+            ),
+            (
+                json!({"adaptive": {"target_error": 0}}),
+                "adaptive.target_error must be",
+            ),
+            (
+                json!({"adaptive": {"target_error": 0.02, "floor": 0}}),
+                "adaptive.floor must be",
             ),
             (
                 json!({"allow_unguarded_hits": true}),

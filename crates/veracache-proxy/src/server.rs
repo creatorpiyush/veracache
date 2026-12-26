@@ -288,11 +288,31 @@ struct Pending {
     tenant: String,
     request: Parsed,
     options: SetOptions,
+    near_misses: Vec<Hit>,
 }
 
 impl Pending {
     fn cache_request(&self) -> CacheRequest<'_> {
         cache_request(&self.app.config, &self.tenant, &self.request)
+    }
+
+    /// Reports whether each near miss would have given this answer. Another
+    /// wording counts as wrong, because nothing here can tell that it is not.
+    async fn learn(&self, response: &Value) {
+        for near in &self.near_misses {
+            let stored = &near.entry.response;
+            let feedback = Feedback {
+                correct: openai::same_answer(self.request.endpoint, stored, response),
+                score: near.score,
+            };
+            let done = self
+                .app
+                .cache
+                .feedback(&self.tenant, near.entry.id, feedback);
+            if let Err(error) = done.await {
+                tracing::warn!(%error, "could not record a near miss");
+            }
+        }
     }
 
     /// Stores a complete response body, if it may be cached.
@@ -313,6 +333,7 @@ impl Pending {
                 tracing::debug!("not stored: not a complete answer");
                 return;
             };
+            self.learn(&response).await;
             let body = if streamed {
                 response.to_string().into_bytes()
             } else {
@@ -391,8 +412,8 @@ async fn complete(app: Arc<App>, endpoint: Endpoint, request: Request) -> Respon
             relay(&app, &parts, body, None).await
         }
         Ok((tenant, request)) => match app.lookup(&tenant, &request, &controls).await {
-            Some(hit) => hit,
-            None => {
+            Ok(hit) => hit,
+            Err(near_misses) => {
                 app.metrics.served(Served::Miss);
                 let policy = &app.config.policy;
                 let longest = Duration::from_secs(policy.ttl_secs);
@@ -407,6 +428,7 @@ async fn complete(app: Arc<App>, endpoint: Endpoint, request: Request) -> Respon
                         tags: controls.tags,
                         version,
                     },
+                    near_misses,
                 };
                 // A zero TTL asks not to store.
                 let pending = (!ttl.is_zero()).then_some(pending);
@@ -457,33 +479,34 @@ impl App {
         Ok((tenant, request))
     }
 
+    /// Answers from the cache. `Err` is a miss, with its near misses.
     async fn lookup(
         &self,
         tenant: &str,
         request: &Parsed,
         controls: &Controls,
-    ) -> Option<Response> {
+    ) -> std::result::Result<Response, Vec<Hit>> {
         let started = Instant::now();
         let key = cache_request(&self.config, tenant, request);
         let decide = self.cache.decide_with(&key, controls.lookup);
         let limit = Duration::from_millis(self.config.policy.lookup_timeout_ms);
-        let Ok((decision, hit)) = tokio::time::timeout(limit, decide).await else {
+        let Ok(lookup) = tokio::time::timeout(limit, decide).await else {
             tracing::warn!("lookup timed out, served as a miss");
             self.metrics.timed_out();
-            return None;
+            return Err(Vec::new());
         };
-        self.metrics.looked_up(&decision, started.elapsed());
-        if let veracache::Outcome::Failed(error) = &decision.outcome {
+        self.metrics.looked_up(&lookup.decision, started.elapsed());
+        if let veracache::Outcome::Failed(error) = &lookup.decision.outcome {
             tracing::warn!(error, "lookup failed, served as a miss");
         }
-        let hit = hit?;
-        let response = serve_hit(request, &hit)?;
+        let hit = lookup.hit.ok_or(lookup.near_misses)?;
+        let response = serve_hit(request, &hit).ok_or_else(Vec::new)?;
         self.metrics.served(if hit.exact {
             Served::ExactHit
         } else {
             Served::SemanticHit
         });
-        Some(response)
+        Ok(response)
     }
 }
 

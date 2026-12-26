@@ -175,6 +175,21 @@ pub fn storable(endpoint: Endpoint, response: &Value, policy: &Policy) -> Option
     })
 }
 
+/// Whether a stored response gives the same answer as a new one, word for word.
+pub fn same_answer(endpoint: Endpoint, stored: &[u8], new: &Value) -> bool {
+    let text = |response: &Value| {
+        let choice = &response["choices"][0];
+        let text = match endpoint {
+            Endpoint::Chat => &choice["message"]["content"],
+            Endpoint::Completions => &choice["text"],
+        };
+        let text = text.as_str().map(|text| text.trim().to_owned());
+        text.filter(|text| !text.is_empty())
+    };
+    let stored = serde_json::from_slice(stored).ok().as_ref().and_then(text);
+    stored.is_some() && stored == text(new)
+}
+
 fn is_empty(value: &Value) -> bool {
     match value {
         Value::Null => true,

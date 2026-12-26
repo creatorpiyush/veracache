@@ -16,7 +16,7 @@ use futures_util::{StreamExt, stream};
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use veracache::{Embedder, Result, Secret, StoreSettings};
+use veracache::{Adaptive, Embedder, Result, Secret, StoreSettings};
 use veracache_proxy::{App, Config, TenantMode, TenantSource, router};
 
 const FRANCE: &str = "what is the capital of France?";
@@ -100,6 +100,8 @@ impl Upstream {
         }
         let answer = if prompt.contains("long") {
             "x".repeat(5_000)
+        } else if prompt.contains("constant") {
+            "the same".into()
         } else {
             format!("answer {number}")
         };
@@ -722,6 +724,61 @@ async fn feedback_reaches_only_the_callers_own_entries() {
         assert_eq!(report("key-a", "token", &body).await, status, "{body}");
     }
     assert_eq!(proxy.upstream.calls(), 1);
+}
+
+#[tokio::test]
+async fn a_wrong_hit_tightens_its_entry_when_thresholds_are_adaptive() {
+    let proxy = Harness::with(|config| {
+        config.cache.adaptive = Some(Adaptive {
+            target_error: 0.05,
+            floor: 0.8,
+        });
+    });
+    let proxy = proxy.await;
+    send(proxy.ask(FRANCE)).await;
+    let hit = proxy.ask(PARAPHRASE).send().await.unwrap();
+    let header = |name: &str| hit.headers()[name].to_str().unwrap().to_owned();
+    assert_eq!(header("x-veracache"), "HIT");
+    let score: f32 = header("x-veracache-score").parse().unwrap();
+    let id = header("x-veracache-entry-id");
+    let report = json!({"entry_id": id, "correct": false, "score": score});
+    let reported = proxy.post("/veracache/feedback", &report).send().await;
+    assert_eq!(reported.unwrap().status(), 204);
+
+    assert_eq!(result(proxy.ask(PARAPHRASE)).await, "MISS");
+    assert_eq!(result(proxy.ask(FRANCE)).await, "HIT", "the same text");
+}
+
+#[tokio::test]
+async fn equal_answers_to_near_misses_relax_an_entry() {
+    // The upstream answers "constant" prompts the same way every time.
+    for (word, last) in [("constant", "HIT"), ("official", "MISS")] {
+        let proxy = Harness::with(|config| {
+            config.admin_token = Some(Secret("token".into()));
+            config.cache.threshold = 0.998;
+            // Lenient, so that six equal answers are enough.
+            config.cache.adaptive = Some(Adaptive {
+                target_error: 0.5,
+                floor: 0.9,
+            });
+        });
+        let proxy = proxy.await;
+        let stored = format!("what is the {word} capital of France?");
+        let near = format!("could you please tell me what the {word} capital of France is");
+        assert_eq!(result(proxy.ask(&stored)).await, "MISS");
+        for round in 0..6 {
+            let asked = proxy.ask(&near).header("x-veracache-tags", "near");
+            assert_eq!(result(asked).await, "MISS", "{word} {round}");
+            // Leaves only the first entry to match.
+            let url = format!("{}/veracache/entries?tag=near", proxy.base);
+            let delete = proxy
+                .client
+                .delete(url)
+                .header("x-veracache-token", "token");
+            assert_eq!(delete.send().await.unwrap().status(), 200);
+        }
+        assert_eq!(result(proxy.ask(&near)).await, last, "{word}");
+    }
 }
 
 #[tokio::test]
