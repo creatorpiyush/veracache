@@ -46,6 +46,14 @@ fn inspect_reports_an_unknown_id() {
 }
 
 #[test]
+fn the_version_is_printed() {
+    let output = run(&["--version"]);
+    assert!(output.status.success());
+    let expected = concat!("veracache ", env!("CARGO_PKG_VERSION"), "\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+}
+
+#[test]
 fn unknown_commands_exit_2() {
     let output = run(&["serve-forever"]);
     assert_eq!(output.status.code(), Some(2));

@@ -358,6 +358,10 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
+        "--version" | "-V" => {
+            println!("veracache {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         other => usage_error(&format!("unknown command {other}")),
     }
 }
