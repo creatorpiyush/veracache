@@ -8,10 +8,24 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+pgvector = ["dep:serde", "dep:serde_json", "dep:sqlx", "sqlx/postgres", "sqlx/tls-rustls-ring-webpki"]
+redis = ["dep:redis", "dep:serde", "dep:serde_json"]
+sqlite = ["dep:futures-util", "dep:serde", "dep:serde_json", "dep:sqlx", "dep:tokio", "dep:tracing", "sqlx/sqlite"]
+
 [dependencies]
 async-trait.workspace = true
+futures-util = { workspace = true, optional = true }
+redis = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["sync"], optional = true }
+tracing = { workspace = true, optional = true }
 usearch.workspace = true
 veracache-core.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+testcontainers.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

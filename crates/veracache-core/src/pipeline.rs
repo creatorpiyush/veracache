@@ -21,6 +21,13 @@ pub struct CacheConfig {
     pub k: usize,
     /// How prior conversation turns affect caching.
     pub context_mode: ContextMode,
+    /// Stores prompt text and guard features. Without them guards cannot run,
+    /// so entries only serve exact matches unless `unguarded` is also set.
+    pub store_text: bool,
+    /// Lets entries stored without text match by similarity alone. This gives
+    /// up the protection guards provide. Entries stored with text are still
+    /// guarded.
+    pub unguarded: bool,
 }
 
 impl Default for CacheConfig {
@@ -29,6 +36,8 @@ impl Default for CacheConfig {
             threshold: 0.88,
             k: 5,
             context_mode: ContextMode::default(),
+            store_text: true,
+            unguarded: false,
         }
     }
 }
@@ -416,6 +425,12 @@ impl Cache {
         if !features.language.is_supported() {
             return vec![RejectReason::new("language", features.language.to_string())];
         }
+        if entry.prompt_text.is_none() {
+            return match self.config.unguarded {
+                true => Vec::new(),
+                false => vec![RejectReason::new("features", "stored without text")],
+            };
+        }
         guards
             .iter()
             .filter_map(|guard| guard.check(query, features).err())
@@ -430,15 +445,26 @@ impl Cache {
         response_meta: ResponseMeta,
         options: SetOptions,
     ) -> Result<()> {
-        let analyzed = self.analyzer.analyze(&key.normalized)?;
+        let mut analyzed = self.analyzer.analyze(&key.normalized)?;
         let embedding = self.embed(&key.normalized).await?;
+        let mut prompt_text = Some(key.normalized.clone());
+        if !self.config.store_text {
+            prompt_text = None;
+            // The language check holds no prompt text, and is needed to keep
+            // unsupported languages out of semantic matches.
+            analyzed = Analyzed {
+                feature_version: analyzed.feature_version,
+                language: analyzed.language,
+                ..Analyzed::default()
+            };
+        }
         self.store
             .upsert(CacheEntry {
                 id: entry_id(&key),
                 namespace: key.namespace,
                 tenant_hash: tenant_hash(tenant),
                 key_hash: key.key_hash,
-                prompt_text: Some(key.normalized),
+                prompt_text,
                 analyzed: Some(analyzed),
                 embedding,
                 response,
@@ -894,6 +920,52 @@ mod tests {
             let (decision, hit) = harness.cache.decide_with(&request(&query), options).await;
             assert_eq!(decision.threshold, applied, "{min_threshold:?}");
             assert_eq!(hit.is_some(), hits, "{min_threshold:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_text_mode_stores_no_text_and_matches_exactly() {
+        let harness = Harness::new(CacheConfig {
+            store_text: false,
+            ..CacheConfig::default()
+        });
+        let stored = [msg("user", "secret words")];
+        harness.set(&request(&stored)).await;
+        let entry = harness.store.only_entry();
+        assert_eq!(entry.prompt_text, None);
+        assert_eq!(entry.analyzed.unwrap().text, "");
+        *harness.store.score.lock().unwrap() = 0.99;
+
+        assert!(harness.cache.get(&request(&stored)).await.is_some());
+        let query = [msg("user", "hi")];
+        let (decision, hit) = harness.cache.decide(&request(&query)).await;
+        assert_eq!(hit, None);
+        assert_eq!(
+            decision.candidates[0].rejects[0].detail,
+            "stored without text"
+        );
+    }
+
+    #[tokio::test]
+    async fn unguarded_matching_is_only_for_entries_without_text() {
+        let config = |store_text| CacheConfig {
+            store_text,
+            unguarded: true,
+            ..CacheConfig::default()
+        };
+        let query = [msg("user", "hi")];
+        for (store_text, prompt, hits) in [
+            (false, "veto me", true),
+            (true, "veto me", false),
+            // No setting relaxes the language check.
+            (false, "foreign words", false),
+        ] {
+            let guard: Arc<dyn Guard> = VetoWord::new("veto");
+            let harness = Harness::guarded(config(store_text), vec![guard]);
+            harness.set(&request(&[msg("user", prompt)])).await;
+            *harness.store.score.lock().unwrap() = 0.99;
+            let hit = harness.cache.get(&request(&query)).await;
+            assert_eq!(hit.is_some(), hits, "{store_text} {prompt}");
         }
     }
 

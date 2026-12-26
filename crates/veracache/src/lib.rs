@@ -11,7 +11,13 @@ pub use settings::{EmbedderSettings, RouteSettings, Secret, Settings, StoreSetti
 pub use veracache_core::*;
 pub use veracache_embed::*;
 pub use veracache_guard::*;
-pub use veracache_store::MemoryStore;
+#[cfg(feature = "pgvector")]
+pub use veracache_store::PgvectorStore;
+#[cfg(feature = "redis")]
+pub use veracache_store::RedisStore;
+#[cfg(feature = "sqlite")]
+pub use veracache_store::SqliteStore;
+pub use veracache_store::{Clock, MemoryStore};
 
 /// Creates a guarded cache backed by an in-process store.
 pub fn memory_cache(embedder: Arc<dyn Embedder>, config: CacheConfig) -> Cache {

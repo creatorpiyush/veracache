@@ -11,6 +11,9 @@ repository.workspace = true
 [features]
 default = ["local"]
 local = ["veracache-embed/local"]
+pgvector = ["veracache-store/pgvector"]
+redis = ["veracache-store/redis"]
+sqlite = ["veracache-store/sqlite"]
 
 [dependencies]
 serde.workspace = true
