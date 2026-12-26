@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Early development: exact and semantic lookup, guards, the English language check (other languages get exact matches only), decision records, both embedders, all stores (memory, SQLite, Redis, pgvector), the eval CLI (`eval`, `replay`, `inspect`), and the proxy (`serve`) work. Bindings are not built. The design is in `ARCH.md`.
+Early development: exact and semantic lookup, guards, the English language check (other languages get exact matches only), decision records, both embedders, all stores (memory, SQLite, Redis, pgvector), the eval CLI (`eval`, `replay`, `inspect`), the proxy (`serve`), and the Node and Python packages work. Adaptive thresholds are not built. The design is in `ARCH.md`.
 
 ## What this is
 
@@ -29,11 +29,13 @@ cargo clippy --all-targets -- -D warnings    # lint (must be clean)
 cargo fmt --check                            # format check (must pass)
 cargo build -p veracache-cli && (cd tests/sdk && npm ci && npm test)   # OpenAI SDK against the proxy
 cargo test -p veracache-store --features pgvector,redis --lib -- --ignored   # stores that need Docker
+(cd crates/veracache-node && npm ci && npm run build && npm test)            # Node package
+uvx maturin build -m crates/veracache-py/Cargo.toml --out dist && uv run --isolated --no-project --with dist/*.whl --with pytest pytest crates/veracache-py/tests   # Python package
 ```
 
 ## Architecture
 
-Cargo workspace under `crates/`: `veracache-core` (types, traits, lookup pipeline, config) sits at the center. `-embed`, `-store`, and `-guard` implement its traits. `veracache` is the facade that composes them from config. `-eval`, `-proxy` (axum, OpenAI-compatible, a library), `-cli` (the only binary), and later `-node` (napi-rs) and `-py` (PyO3) sit on top.
+Cargo workspace under `crates/`: `veracache-core` (types, traits, lookup pipeline, config) sits at the center. `-embed`, `-store`, and `-guard` implement its traits. `veracache` is the facade that composes them from config. `-eval`, `-proxy` (axum, OpenAI-compatible, a library), `-cli` (the only binary), `-node` (napi-rs), and `-py` (PyO3) sit on top. Both bindings are thin wrappers over `veracache::JsonCache`; put shared behavior there.
 
 Lookup flow: cacheability check, normalize, build namespace, exact lookup (blake3), analyze, embed, ANN top-k, threshold filter, guards (all must pass), optional rerank, then best surviving candidate is a hit. On a miss, call upstream and store only clean responses. Every decision emits a `tracing` trace, which powers `veracache inspect` and the eval report.
 

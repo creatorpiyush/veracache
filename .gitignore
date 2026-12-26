@@ -3,3 +3,11 @@ target/
 .DS_Store
 .env
 node_modules/
+crates/veracache-node/native.*
+crates/veracache-node/*.node
+__pycache__/
+*.so
+*.pyd
+.pytest_cache/
+.venv/
+dist/
