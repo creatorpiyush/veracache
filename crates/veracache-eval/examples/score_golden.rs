@@ -5,7 +5,7 @@
 //! change to `eval/datasets/golden.jsonl`.
 
 use serde_json::json;
-use veracache::{Embedder, LocalEmbedder, normalize};
+use veracache::{Embedder, LocalEmbedder, fold_variants, normalize};
 use veracache_eval::{LoadError, load_pairs};
 
 const DATASETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../eval/datasets");
@@ -23,7 +23,7 @@ async fn main() -> Result<(), LoadError> {
 
     let mut lines = String::new();
     for pair in &pairs {
-        let texts = [normalize(&pair.a), normalize(&pair.b)];
+        let texts = [&pair.a, &pair.b].map(|text| fold_variants(&normalize(text)));
         let vectors = embedder.embed(&texts).await?;
         let (a, b) = (unit(vectors[0].clone()), unit(vectors[1].clone()));
         let score: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();

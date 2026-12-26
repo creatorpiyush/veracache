@@ -9,7 +9,8 @@ use crate::context::is_system;
 use crate::{
     Adaptive, Analyzed, Analyzer, CacheEntry, ChatMessage, ContextMode, DeleteFilter, Embedder,
     EntryId, Error, Feedback, Guard, LanguageCheck, Namespace, NamespaceParts, RejectReason,
-    ResponseMeta, Result, VectorStore, context_fingerprint, key_hash, normalize, tenant_hash,
+    ResponseMeta, Result, VectorStore, context_fingerprint, fold_variants, key_hash, normalize,
+    tenant_hash,
 };
 
 /// Lookup settings.
@@ -499,7 +500,8 @@ impl Cache {
     }
 
     async fn embed(&self, text: &str) -> Result<Vec<f32>> {
-        let vectors = self.embedder.embed(&[text.to_owned()]).await?;
+        // To a model, all words in wide or bold letters are the same unknown word.
+        let vectors = self.embedder.embed(&[fold_variants(text)]).await?;
         match <[Vec<f32>; 1]>::try_from(vectors) {
             Ok([vector]) if vector.len() == self.embedder.dim() => unit_vector(vector),
             _ => Err(Error::Embed("unexpected embedding shape".into())),

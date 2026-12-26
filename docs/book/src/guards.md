@@ -4,7 +4,7 @@ Every candidate above the similarity threshold must pass all of them.
 
 | Guard | Rejects when | Example |
 |---|---|---|
-| `number` | the numbers differ, in digits or words | revenue in Q2 / revenue in Q3 |
+| `number` | the numbers differ, in digits or words, powers and fractions included | revenue in Q2 / revenue in Q3 |
 | `date` | the dates differ, including words like *today* | weather today / weather tomorrow |
 | `negation` | only one side is negated | recipe with nuts / recipe without nuts |
 | `direction` | directions conflict | trains from Rome to Milan / trains from Milan to Rome |
@@ -14,7 +14,7 @@ Every candidate above the similarity threshold must pass all of them.
 
 They compare features extracted from the text, not meaning. That makes them fast and predictable, and it means they miss things. See [Limits](limits.md).
 
-The same text always hits, after normalizing spaces and Unicode forms. Case counts: "Turkey" and "turkey" are different.
+The same text always hits. Extra spaces do not count, but case does: "Turkey" and "turkey" are different.
 
 ## Only English
 

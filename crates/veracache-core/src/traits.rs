@@ -62,7 +62,8 @@ pub trait Analyzer: Send + Sync {
     /// Version of the extraction rules. Bump it when features change, so
     /// entries analyzed by older rules are rejected instead of misread.
     fn feature_version(&self) -> u32;
-    /// Analyzes one prompt.
+    /// Analyzes one prompt. The text may hold wide or bold letters, which
+    /// [`fold_variants`](crate::fold_variants) turns into plain ones.
     fn analyze(&self, text: &str) -> Result<Analyzed>;
 }
 

@@ -16,7 +16,7 @@ pub use adaptive::Adaptive;
 pub use context::{ChatMessage, ContextMode, context_fingerprint};
 pub use error::{Error, Result};
 pub use namespace::{NAMESPACE_FORMAT_VERSION, NamespaceParts};
-pub use normalize::{key_hash, normalize};
+pub use normalize::{fold_variants, key_hash, normalize};
 pub use pipeline::{
     Cache, CacheConfig, CacheRequest, CandidateTrace, Decision, Hit, Lookup, LookupOptions,
     Outcome, SetOptions,

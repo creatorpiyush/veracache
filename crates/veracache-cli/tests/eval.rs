@@ -69,7 +69,8 @@ fn golden_suite_gets_a_recommended_threshold() {
     let output = eval(&["--golden", "eval/datasets/golden.jsonl", "--format", "json"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let report: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
-    assert_eq!(report["rows"], 504);
+    let pairs = include_str!("../../../eval/datasets/golden.jsonl").lines();
+    assert_eq!(report["rows"], pairs.count() * 2);
     assert_eq!(report["points"].as_array().unwrap().len(), 19);
     assert!(report["recommended_threshold"].is_f64(), "{report}");
 }

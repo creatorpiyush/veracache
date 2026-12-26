@@ -1,4 +1,4 @@
-use veracache_core::{Analyzed, Guard, RejectReason};
+use veracache_core::{Analyzed, Guard, RejectReason, fold_variants};
 
 /// Rejects a candidate whose numbers differ from the query's.
 #[derive(Debug, Clone, Copy, Default)]
@@ -119,14 +119,41 @@ impl SpelledNumber {
     }
 }
 
+/// Whether a character means more than its plain form, such as the `²` in `5²` and
+/// the `ˣ` in `2ˣ`. Wide and bold letters and ligatures only look different. Any
+/// other variant counts, because a lost match costs less than a wrong answer.
+fn is_special(c: char) -> bool {
+    if c.is_ascii() || matches!(c, '！'..='～' | '𝐀'..='𝟿' | 'ﬀ'..='ﬆ') {
+        return false;
+    }
+    let plain = fold_variants(c.encode_utf8(&mut [0; 4]));
+    // The ranges hold the signs of powers and indices.
+    matches!(c, '⁺'..='⁾' | '₊'..='₎')
+        || c.is_numeric()
+        || (!plain.contains(c) && plain.contains(char::is_alphanumeric))
+}
+
+/// Splits text into words, keeping numbers such as `3.5` and `10,000` whole.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || is_special(c) || matches!(c, '.' | ',' | '%')))
+        .map(|word| word.trim_matches(['.', ',', '%']))
+        .filter(|word| !word.is_empty())
+}
+
+/// Returns the words with special characters, such as `5²` and `1½`, as written and
+/// in order. [`extract_numbers`] reads the same text with plain characters, where
+/// `5²` is 52, so both are needed.
+pub(crate) fn extract_special_words(text: &str) -> Option<String> {
+    let special: Vec<&str> = words(text)
+        .filter(|word| word.contains(is_special))
+        .collect();
+    (!special.is_empty()).then(|| special.join(" ").to_lowercase())
+}
+
 /// Extracts numbers in a canonical form, sorted so equal multisets compare equal.
 pub(crate) fn extract_numbers(text: &str) -> Vec<String> {
     let lower = text.to_lowercase();
-    let tokens: Vec<&str> = lower
-        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | ',' | '%')))
-        .map(|token| token.trim_matches(['.', ',', '%']))
-        .filter(|token| !token.is_empty())
-        .collect();
+    let tokens: Vec<&str> = words(&lower).collect();
 
     let mut numbers = Vec::new();
     let mut spelled = SpelledNumber::default();
