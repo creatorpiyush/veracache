@@ -1,6 +1,6 @@
 {
   "name": "veracache",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Semantic cache for LLMs where a hit must be proven safe, not just similar",
   "license": "MIT",
   "repository": {
