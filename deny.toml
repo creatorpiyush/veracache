@@ -18,6 +18,8 @@ allow = [
 exceptions = [
     { allow = ["MPL-2.0"], crate = "option-ext" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+    # The same, of redis.
+    { allow = ["BSL-1.0"], crate = "xxhash-rust" },
 ]
 
 [bans]
