@@ -262,6 +262,14 @@ impl Config {
                 );
             }
         }
+        let by_key =
+            (self.tenant.mode, self.tenant.source) == (TenantMode::Shared, TenantSource::ApiKey);
+        if !by_key && !self.tenant.extra_headers.is_empty() {
+            return refuse(
+                "tenant.extra_headers only applies when tenant.mode is shared and tenant.source \
+                 is api_key",
+            );
+        }
         for name in &self.tenant.extra_headers {
             if name.parse::<HeaderName>().is_err() {
                 return Err(ConfigError(format!(
@@ -330,6 +338,14 @@ mod tests {
             (
                 "[tenant]\nextra_headers = ['not a header']",
                 "tenant.extra_headers",
+            ),
+            (
+                "[tenant]\nmode = 'single'\nextra_headers = ['x-user']",
+                "tenant.extra_headers only applies",
+            ),
+            (
+                "[tenant]\nsource = 'header'\ntrusted_gateway = true\nextra_headers = ['x-user']",
+                "tenant.extra_headers only applies",
             ),
             ("[policy]\nttl_secs = 0", "policy.ttl_secs"),
             ("[policy]\nmax_temperature = -1", "policy.max_temperature"),

@@ -38,15 +38,10 @@ const TOKEN: &str = "x-veracache-token";
 /// Marks headers meant for the proxy. None are sent upstream.
 const OWN_PREFIX: &str = "x-veracache";
 /// Headers that can identify a caller to an OpenAI-compatible API.
-const CREDENTIALS: [&str; 5] = [
-    "authorization",
-    "api-key",
-    "x-api-key",
-    "x-goog-api-key",
-    "cookie",
-];
-/// Headers that choose what one credential acts for.
-const SCOPES: [&str; 2] = ["openai-organization", "openai-project"];
+const CREDENTIALS: [&str; 4] = ["authorization", "api-key", "x-api-key", "x-goog-api-key"];
+/// Headers that further separate callers but do not identify one alone. A
+/// cookie may be the same for everyone.
+const SCOPES: [&str; 3] = ["openai-organization", "openai-project", "cookie"];
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REQUEST_BYTES: usize = 64 << 20;
