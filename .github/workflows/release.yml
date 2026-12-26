@@ -1,4 +1,5 @@
 # Publishes everything when a version tag is pushed. See docs/releasing.md.
+# Actions from outside GitHub are pinned to a commit, because a tag can be moved.
 name: Release
 
 on:
@@ -15,13 +16,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Compare the tag with the package versions
+      - name: Compare the tag with the package versions and the changelog
         run: |
           version=${GITHUB_REF_NAME#v}
           crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "veracache").version')
           npm=$(jq -r .version crates/veracache-node/package.json)
-          echo "tag $version, crates $crate, npm $npm"
-          test "$version" = "$crate" && test "$version" = "$npm"
+          notes=$(awk '/^## /{print $2; exit}' CHANGELOG.md)
+          echo "tag $version, crates $crate, npm $npm, changelog $notes"
+          test "$version" = "$crate" && test "$version" = "$npm" && test "$version" = "$notes"
       - run: cargo publish --workspace --locked --dry-run
 
   bindings:
@@ -37,12 +39,12 @@ jobs:
       id-token: write
     env:
       # Only the first release needs this secret. See docs/releasing.md.
-      TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      HAS_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: rust-lang/crates-io-auth-action@v1.0.6
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
-        if: env.TOKEN == ''
+        if: env.HAS_TOKEN == 'false'
       - name: Publish the crates that are not published yet
         run: |
           for crate in veracache-core veracache-embed veracache-guard veracache-store \
@@ -51,7 +53,7 @@ jobs:
               cargo publish --package "$crate" --locked --no-verify
           done
         env:
-          CARGO_REGISTRY_TOKEN: ${{ env.TOKEN || steps.auth.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.auth.outputs.token }}
 
   npm:
     needs: bindings
@@ -99,7 +101,7 @@ jobs:
           pattern: bindings-*
           path: artifacts
       - run: mkdir dist && find artifacts -name '*.whl' -exec mv {} dist/ \;
-      - uses: pypa/gh-action-pypi-publish@v1.14.3
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           skip-existing: true
 
@@ -152,13 +154,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: orhun/git-cliff-action@v4.9.1
-        with:
-          args: --latest --strip header
-        env:
-          OUTPUT: notes.md
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+      - name: Release the newest section of the changelog
+        run: |
+          awk '/^## /{n++; next} n==1' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
