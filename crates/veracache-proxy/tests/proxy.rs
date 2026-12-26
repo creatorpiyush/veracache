@@ -505,16 +505,10 @@ async fn tenants_never_share_entries() {
         "MISS"
     );
 
-    let only_project = proxy
-        .client
-        .post(format!("{}/v1/chat/completions", proxy.base));
-    let only_project = only_project.header("openai-project", "one");
-    let only_project = only_project.json(&chat(FRANCE, json!({})));
-    assert_eq!(
-        result(only_project).await,
-        "BYPASS",
-        "a project is not a credential"
-    );
+    for (header, value) in [("openai-project", "one"), ("cookie", "consent=yes")] {
+        let outcome = result(as_other(header, value)).await;
+        assert_eq!(outcome, "BYPASS", "{header} alone identifies nobody");
+    }
 
     for blank in ["", "Bearer", "Bearer "] {
         let outcome = result(as_other("authorization", blank)).await;
