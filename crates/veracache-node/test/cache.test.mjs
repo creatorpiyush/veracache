@@ -49,7 +49,14 @@ test("a broken embedder is a miss", async () => {
 
 test("the SQLite store writes its file", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "veracache-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => {
+    try {
+      rmSync(directory, { recursive: true, force: true });
+    } catch (error) {
+      // Windows cannot delete a file that the cache still has open.
+      if (process.platform !== "win32") throw error;
+    }
+  });
   const store = { kind: "sqlite", path: join(directory, "cache.db") };
   const cache = await SemanticCache.create({ embedder, store });
   await cache.set(ask(FRANCE), "Paris");
