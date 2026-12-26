@@ -1,0 +1,7 @@
+{
+  "name": "veracache-sdk-test",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test" },
+  "devDependencies": { "openai": "^7.82.1" }
+}

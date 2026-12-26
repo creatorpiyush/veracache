@@ -13,6 +13,7 @@ default = ["local"]
 local = ["veracache-embed/local"]
 
 [dependencies]
+serde.workspace = true
 veracache-core.workspace = true
 veracache-embed.workspace = true
 veracache-guard.workspace = true

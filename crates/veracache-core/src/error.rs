@@ -3,7 +3,7 @@ use std::fmt;
 /// Result type used across veracache.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// A failure in a pluggable cache component.
+/// A failure in a cache component, or in its settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// The embedder failed.
@@ -14,6 +14,8 @@ pub enum Error {
     Analyze(String),
     /// The reranker failed.
     Rerank(String),
+    /// The cache settings are invalid.
+    Config(String),
 }
 
 impl fmt::Display for Error {
@@ -23,6 +25,7 @@ impl fmt::Display for Error {
             Self::Store(detail) => write!(f, "store error: {detail}"),
             Self::Analyze(detail) => write!(f, "analyzer error: {detail}"),
             Self::Rerank(detail) => write!(f, "reranker error: {detail}"),
+            Self::Config(detail) => write!(f, "invalid settings: {detail}"),
         }
     }
 }
@@ -40,6 +43,7 @@ mod tests {
             (Error::Store("x".into()), "store error: x"),
             (Error::Analyze("x".into()), "analyzer error: x"),
             (Error::Rerank("x".into()), "reranker error: x"),
+            (Error::Config("x".into()), "invalid settings: x"),
         ];
         for (error, expected) in cases {
             assert_eq!(error.to_string(), expected);

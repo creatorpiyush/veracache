@@ -1,13 +1,35 @@
 use std::fmt;
+use std::num::ParseIntError;
+use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
 /// The isolation scope for cache entries. A hit never crosses a namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Namespace(pub [u8; 32]);
 
-/// Identifies a cache entry.
+/// Identifies a cache entry. Prints as 32 hex digits and parses back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EntryId(pub u128);
+
+impl fmt::Display for EntryId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:032x}", self.0)
+    }
+}
+
+impl FromStr for EntryId {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        u128::from_str_radix(text, 16).map(Self)
+    }
+}
+
+/// Hashes a tenant name into the form entries store, so a store never holds
+/// the name itself.
+pub fn tenant_hash(tenant: &str) -> [u8; 32] {
+    *blake3::hash(tenant.as_bytes()).as_bytes()
+}
 
 /// A prompt plus the features guards compare, extracted once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -125,15 +147,15 @@ pub struct ResponseMeta {
     pub completion_tokens: Option<u32>,
 }
 
-/// Usage counters for a cache entry.
+/// Feedback counts for one entry at one similarity level.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct EntryStats {
-    /// Times this entry was served.
-    pub hits: u64,
-    /// Times this entry was reported as a false hit.
-    pub false_hit_reports: u64,
-    /// When this entry was last served.
-    pub last_hit_at: Option<SystemTime>,
+pub struct Evidence {
+    /// Similarity in hundredths, from [`Feedback::level`].
+    pub level: u8,
+    /// Reports that the response was correct at this level.
+    pub correct: u32,
+    /// Reports that the response was wrong at this level.
+    pub wrong: u32,
 }
 
 /// A stored prompt and response.
@@ -143,6 +165,8 @@ pub struct CacheEntry {
     pub id: EntryId,
     /// Namespace this entry belongs to.
     pub namespace: Namespace,
+    /// From [`tenant_hash`]. Scopes feedback to the tenant that owns the entry.
+    pub tenant_hash: [u8; 32],
     /// Hash of the normalized prompt.
     pub key_hash: [u8; 32],
     /// Prompt text. Absent in no-text mode.
@@ -163,10 +187,44 @@ pub struct CacheEntry {
     pub tags: Vec<String>,
     /// Invalidation version.
     pub version: Option<String>,
-    /// Usage counters.
-    pub stats: EntryStats,
-    /// Learned threshold for this entry, when one exists.
-    pub threshold_override: Option<f32>,
+    /// Feedback counts by similarity level, lowest level first.
+    pub evidence: Vec<Evidence>,
+}
+
+impl CacheEntry {
+    /// Adds one report to this entry's evidence.
+    pub fn record(&mut self, feedback: Feedback) {
+        let level = feedback.level();
+        let index = match self.evidence.binary_search_by_key(&level, |e| e.level) {
+            Ok(index) => index,
+            Err(index) => {
+                let empty = Evidence {
+                    level,
+                    ..Evidence::default()
+                };
+                self.evidence.insert(index, empty);
+                index
+            }
+        };
+        let counts = &mut self.evidence[index];
+        let count = if feedback.correct {
+            &mut counts.correct
+        } else {
+            &mut counts.wrong
+        };
+        *count = count.saturating_add(1);
+    }
+
+    /// Whether this entry's time to live has passed.
+    pub fn is_expired(&self, now: SystemTime) -> bool {
+        self.expires_at().is_some_and(|end| end <= now)
+    }
+
+    /// When this entry expires. `None` means never, which includes a time to
+    /// live too long for the clock to represent.
+    pub fn expires_at(&self) -> Option<SystemTime> {
+        self.created_at.checked_add(self.ttl?)
+    }
 }
 
 /// A search result: an entry that is not yet accepted as a hit.
@@ -194,11 +252,22 @@ pub struct DeleteFilter {
     pub created_before: Option<SystemTime>,
 }
 
-/// A report on whether a served entry was correct.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A report on whether an entry's response was correct for a query.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Feedback {
-    /// Whether the served response was correct.
+    /// Whether the response was correct.
     pub correct: bool,
+    /// Similarity between the query and the entry.
+    pub score: f32,
+}
+
+impl Feedback {
+    /// The similarity in whole hundredths, rounded down so that evidence never
+    /// counts for a higher similarity than it was seen at.
+    pub fn level(&self) -> u8 {
+        // The nudge keeps 0.29 at 29: as an f32 it is slightly under.
+        ((f64::from(self.score) * 100.0 + 1e-4).floor()).clamp(0.0, 100.0) as u8
+    }
 }
 
 #[cfg(test)]
@@ -211,6 +280,32 @@ mod tests {
         assert_eq!(reason.guard, "number");
         assert_eq!(reason.detail, "Q2 vs Q3");
         assert_eq!(reason.to_string(), "number: Q2 vs Q3");
+    }
+
+    #[test]
+    fn entry_id_round_trips_through_text() {
+        let id = EntryId(0xab);
+        assert_eq!(id.to_string(), format!("{:0>32}", "ab"));
+        assert_eq!(id.to_string().parse(), Ok(id));
+        assert!("not hex".parse::<EntryId>().is_err());
+    }
+
+    #[test]
+    fn feedback_level_rounds_down() {
+        let level = |score| {
+            Feedback {
+                correct: true,
+                score,
+            }
+            .level()
+        };
+        for hundredths in 0..=100u8 {
+            assert_eq!(level(f32::from(hundredths) / 100.0), hundredths);
+        }
+        assert_eq!(level(0.879_9), 87);
+        assert_eq!(level(1.000_001), 100);
+        assert_eq!(level(-0.5), 0);
+        assert_eq!(level(f32::NAN), 0);
     }
 
     #[test]

@@ -1,0 +1,766 @@
+//! The proxy end to end, against a scripted upstream.
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::Request;
+use axum::http::HeaderMap;
+use axum::response::Response;
+use futures_util::{StreamExt, stream};
+use reqwest::{Client, RequestBuilder};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use veracache::{Embedder, MemoryStore, Result, Secret};
+use veracache_proxy::{App, Config, TenantMode, TenantSource, router};
+
+const FRANCE: &str = "what is the capital of France?";
+const PARAPHRASE: &str = "tell me the capital of France";
+const GERMANY: &str = "what is the capital of Germany?";
+
+/// Puts every "capital" prompt close together, so only guards tell them apart.
+struct FakeEmbedder;
+
+#[async_trait]
+impl Embedder for FakeEmbedder {
+    fn id(&self) -> &str {
+        "fake"
+    }
+
+    fn dim(&self) -> usize {
+        2
+    }
+
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let vector = |text: &String| match text.contains("capital") {
+            true => vec![1.0, text.len() as f32 / 300.0],
+            false => vec![-1.0, text.len() as f32],
+        };
+        Ok(texts.iter().map(vector).collect())
+    }
+}
+
+/// One request the upstream received.
+#[derive(Clone)]
+struct Seen {
+    path: String,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+#[derive(Clone, Default)]
+struct Upstream {
+    seen: Arc<Mutex<Vec<Seen>>>,
+    /// Sends the stream's second half only after this many milliseconds.
+    pause: Arc<AtomicUsize>,
+}
+
+impl Upstream {
+    fn calls(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+
+    fn last(&self) -> Seen {
+        self.seen.lock().unwrap().last().unwrap().clone()
+    }
+
+    async fn answer(self, request: Request) -> Response {
+        let (parts, body) = request.into_parts();
+        let body = to_bytes(body, usize::MAX).await.unwrap();
+        let number = {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(Seen {
+                path: parts.uri.to_string(),
+                headers: parts.headers,
+                body: body.clone(),
+            });
+            seen.len()
+        };
+        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let prompt = body["messages"][0]["content"].as_str();
+        let prompt = prompt.or(body["prompt"].as_str()).unwrap_or_default();
+        let chat = parts.uri.path().ends_with("/chat/completions");
+        if !chat && !parts.uri.path().ends_with("/completions") {
+            return Response::builder()
+                .header("x-from", "upstream")
+                .body(Body::from(format!("passed {}", parts.uri)))
+                .unwrap();
+        }
+        if prompt.contains("fail") {
+            return Response::builder()
+                .status(429)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"error":{"message":"slow down"}}"#))
+                .unwrap();
+        }
+        let answer = if prompt.contains("long") {
+            "x".repeat(5_000)
+        } else {
+            format!("answer {number}")
+        };
+        let finish = if prompt.contains("cut off") {
+            "length"
+        } else {
+            "stop"
+        };
+        if body["stream"] == json!(true) {
+            let usage = body["stream_options"]["include_usage"] == json!(true);
+            return self.stream(chat, &answer, finish, usage, prompt.contains("broken"));
+        }
+        let choice = if chat {
+            json!({"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": finish})
+        } else {
+            json!({"index": 0, "text": answer, "finish_reason": finish})
+        };
+        let response = json!({
+            "id": format!("id-{number}"), "created": 1, "model": "m-2026", "choices": [choice],
+            "object": if chat { "chat.completion" } else { "text_completion" },
+            "usage": {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9},
+        });
+        Response::builder()
+            .header("content-type", "application/json")
+            .body(Body::from(response.to_string()))
+            .unwrap()
+    }
+
+    fn stream(
+        &self,
+        chat: bool,
+        answer: &str,
+        finish: &str,
+        usage: bool,
+        broken: bool,
+    ) -> Response {
+        let chunk = |text: &str, finish: Value| {
+            let choice = if chat {
+                json!({"index": 0, "delta": {"content": text}, "finish_reason": finish})
+            } else {
+                json!({"index": 0, "text": text, "finish_reason": finish})
+            };
+            let chunk = json!({"id": "s", "created": 1, "model": "m-2026", "choices": [choice]});
+            format!("data: {chunk}\n\n")
+        };
+        let (first, second) = answer.split_at(answer.len() / 2);
+        let mut rest = chunk(second, Value::Null) + &chunk("", finish.into());
+        if usage {
+            let usage = json!({"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9});
+            rest += &format!(
+                "data: {}\n\n",
+                json!({"id": "s", "choices": [], "usage": usage})
+            );
+        }
+        if !broken {
+            rest += "data: [DONE]\n\n";
+        }
+        let pause = Duration::from_millis(self.pause.load(Ordering::SeqCst) as u64);
+        let parts = stream::iter([(Duration::ZERO, chunk(first, Value::Null)), (pause, rest)]);
+        let body = parts.then(|(pause, part)| async move {
+            tokio::time::sleep(pause).await;
+            Ok::<_, Infallible>(part)
+        });
+        Response::builder()
+            .header("content-type", "text/event-stream; charset=utf-8")
+            .body(Body::from_stream(body))
+            .unwrap()
+    }
+}
+
+async fn listen(router: Router) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    address
+}
+
+struct Harness {
+    upstream: Upstream,
+    base: String,
+    client: Client,
+}
+
+impl Harness {
+    async fn new() -> Self {
+        Self::with(|_| {}).await
+    }
+
+    async fn with(change: impl FnOnce(&mut Config)) -> Self {
+        let upstream = Upstream::default();
+        let answer = upstream.clone();
+        let address = listen(Router::new().fallback(move |r| answer.clone().answer(r))).await;
+        let mut config = Config::default();
+        config.upstream.base_url = format!("http://{address}/api/v1");
+        change(&mut config);
+        let app = App::new(config, Arc::new(FakeEmbedder), Arc::new(MemoryStore::new())).unwrap();
+        let address = listen(router(Arc::new(app))).await;
+        Self {
+            upstream,
+            base: format!("http://{address}"),
+            client: Client::new(),
+        }
+    }
+
+    fn post(&self, path: &str, body: &Value) -> RequestBuilder {
+        self.client
+            .post(format!("{}{path}", self.base))
+            .bearer_auth("key-a")
+            .json(body)
+    }
+
+    fn ask(&self, prompt: &str) -> RequestBuilder {
+        self.post("/v1/chat/completions", &chat(prompt, json!({})))
+    }
+
+    fn ask_streaming(&self, prompt: &str) -> RequestBuilder {
+        let extra = json!({"stream": true, "stream_options": {"include_usage": true}});
+        self.post("/v1/chat/completions", &chat(prompt, extra))
+    }
+}
+
+fn chat(prompt: &str, extra: Value) -> Value {
+    let mut body = json!({"model": "m", "messages": [{"role": "user", "content": prompt}]});
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    body
+}
+
+/// Sends a request and returns its `x-veracache` result and body.
+async fn send(request: RequestBuilder) -> (String, String) {
+    let response = request.send().await.unwrap();
+    let result = response.headers().get("x-veracache");
+    let result = result
+        .map_or("", |value| value.to_str().unwrap())
+        .to_owned();
+    (result, response.text().await.unwrap())
+}
+
+async fn result(request: RequestBuilder) -> String {
+    send(request).await.0
+}
+
+fn content(body: &str) -> String {
+    let body: Value = serde_json::from_str(body).unwrap();
+    let text = body["choices"][0]["message"]["content"].as_str();
+    text.unwrap().to_owned()
+}
+
+/// Joins a stream's text, checking that it ends with `[DONE]`.
+fn streamed_content(body: &str) -> String {
+    let mut text = String::new();
+    let events: Vec<_> = body
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .collect();
+    assert_eq!(events.last(), Some(&"[DONE]"), "{body}");
+    for event in &events[..events.len() - 1] {
+        let event: Value = serde_json::from_str(event).unwrap();
+        text += event["choices"][0]["delta"]["content"]
+            .as_str()
+            .unwrap_or("");
+    }
+    text
+}
+
+#[tokio::test]
+async fn a_repeated_request_is_a_hit_with_no_upstream_call() {
+    let proxy = Harness::new().await;
+    let (first, original) = send(proxy.ask(FRANCE)).await;
+    assert_eq!(first, "MISS");
+
+    let response = proxy.ask(FRANCE).send().await.unwrap();
+    let header = |name: &str| response.headers()[name].to_str().unwrap().to_owned();
+    assert_eq!(header("x-veracache"), "HIT");
+    assert_eq!(header("x-veracache-score"), "1.0000");
+    assert_eq!(header("x-veracache-entry-id").len(), 32);
+    assert_eq!(header("content-type"), "application/json");
+    assert_eq!(response.text().await.unwrap(), original);
+    assert_eq!(proxy.upstream.calls(), 1);
+
+    let (paraphrase, body) = send(proxy.ask(PARAPHRASE)).await;
+    assert_eq!((paraphrase.as_str(), body), ("HIT", original));
+    assert_eq!(proxy.upstream.calls(), 1);
+}
+
+#[tokio::test]
+async fn a_similar_question_with_another_answer_is_a_miss() {
+    let proxy = Harness::new().await;
+    send(proxy.ask(FRANCE)).await;
+    let (outcome, body) = send(proxy.ask(GERMANY)).await;
+    assert_eq!(
+        (outcome.as_str(), content(&body).as_str()),
+        ("MISS", "answer 2")
+    );
+}
+
+#[tokio::test]
+async fn upstream_gets_the_request_without_proxy_headers() {
+    let proxy = Harness::new().await;
+    let body = r#"{ "model":"m", "messages":[{"role":"user","content":"hello there"}] }"#;
+    let request = proxy
+        .client
+        .post(format!("{}/v1/chat/completions?api-version=1", proxy.base))
+        .bearer_auth("key-a")
+        .header("x-veracache-tags", "t")
+        .header("x-custom", "kept")
+        .header("connection", "x-hop")
+        .header("x-hop", "dropped")
+        .body(body);
+    assert_eq!(result(request).await, "MISS");
+
+    let seen = proxy.upstream.last();
+    assert_eq!(seen.path, "/api/v1/chat/completions?api-version=1");
+    assert_eq!(seen.body, body);
+    assert_eq!(seen.headers["authorization"], "Bearer key-a");
+    assert_eq!(seen.headers["x-custom"], "kept");
+    assert!(!seen.headers.contains_key("x-hop"));
+    let mut names = seen.headers.keys().map(|name| name.as_str());
+    assert!(!names.any(|name| name.starts_with("x-veracache")));
+}
+
+#[tokio::test]
+async fn other_routes_pass_through() {
+    let proxy = Harness::new().await;
+    let get = |path: &str| proxy.client.get(format!("{}{path}", proxy.base));
+    for (path, upstream_path) in [
+        ("/v1/models?limit=2", "/api/v1/models?limit=2"),
+        (
+            "/v1/chat/completions/id/messages",
+            "/api/v1/chat/completions/id/messages",
+        ),
+        (
+            "/openai/deployments/d/embeddings",
+            "/openai/deployments/d/embeddings",
+        ),
+        ("/v1beta/x", "/v1beta/x"),
+        ("//elsewhere.example/x", "//elsewhere.example/x"),
+    ] {
+        let response = get(path).send().await.unwrap();
+        assert_eq!(response.headers()["x-from"], "upstream");
+        assert_eq!(
+            response.text().await.unwrap(),
+            format!("passed {upstream_path}")
+        );
+        let seen = proxy.upstream.last();
+        assert_eq!(seen.path, upstream_path);
+        assert!(seen.body.is_empty() && !seen.headers.contains_key("transfer-encoding"));
+    }
+
+    // Listing stored completions shares a path with creating one.
+    let response = get("/v1/chat/completions").send().await.unwrap();
+    assert!(!response.headers().contains_key("x-veracache"));
+
+    let upload = "x".repeat(3 << 20);
+    let request = proxy.client.post(format!("{}/v1/files", proxy.base));
+    request.body(upload.clone()).send().await.unwrap();
+    assert_eq!(proxy.upstream.last().body, upload);
+
+    let calls = proxy.upstream.calls();
+    let unknown = get("/veracache/nope").send().await.unwrap();
+    assert_eq!(unknown.status(), 404);
+    assert_eq!(proxy.upstream.calls(), calls, "reserved paths stay here");
+}
+
+#[tokio::test]
+async fn errors_and_incomplete_answers_are_not_cached() {
+    let proxy = Harness::with(|config| config.policy.max_entry_bytes = 2_000).await;
+    for prompt in [
+        "please fail this request",
+        "please get cut off in the middle",
+        "please write a long answer",
+    ] {
+        let (first, body) = send(proxy.ask(prompt)).await;
+        assert_eq!(first, "MISS", "{prompt}");
+        assert!(!body.is_empty());
+        assert_eq!(result(proxy.ask(prompt)).await, "MISS", "{prompt}");
+    }
+    let (_, body) = send(proxy.ask("please write a long answer")).await;
+    assert_eq!(
+        content(&body).len(),
+        5_000,
+        "an oversize body arrives whole"
+    );
+
+    let status = proxy.ask("please fail this request").send().await.unwrap();
+    assert_eq!(status.status(), 429);
+}
+
+#[tokio::test]
+async fn uncacheable_requests_bypass() {
+    let proxy = Harness::new().await;
+    send(proxy.ask(FRANCE)).await;
+    let history = json!([
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": FRANCE},
+    ]);
+    for extra in [
+        json!({"temperature": 0.9}),
+        json!({"n": 2}),
+        json!({"tool_choice": "required"}),
+        json!({"messages": history}),
+    ] {
+        let body = chat(FRANCE, extra.clone());
+        for _ in 0..2 {
+            let outcome = result(proxy.post("/v1/chat/completions", &body)).await;
+            assert_eq!(outcome, "BYPASS", "{extra}");
+        }
+    }
+    let off = proxy.ask(FRANCE).header("x-veracache-mode", "off");
+    assert_eq!(result(off).await, "BYPASS");
+}
+
+#[tokio::test]
+async fn an_unreachable_upstream_is_a_bad_gateway() {
+    let proxy = Harness::with(|c| c.upstream.base_url = "http://127.0.0.1:1/v1".into()).await;
+    let response = proxy.ask(FRANCE).send().await.unwrap();
+    assert_eq!(response.status(), 502);
+    assert_eq!(response.headers()["x-veracache"], "MISS");
+}
+
+#[tokio::test]
+async fn request_headers_can_only_tighten_a_lookup() {
+    let proxy = Harness::new().await;
+    send(proxy.ask(FRANCE)).await;
+    // Similar enough for a lowered threshold, not for the configured one.
+    let far = "what is the capital of France, and please give me a very long explanation of how \
+               the place came to be the seat of government over the centuries, in some detail?";
+    let lowered = proxy.ask(far).header("x-veracache-threshold", "0.1");
+    assert_eq!(result(lowered.header("x-veracache-ttl", "0")).await, "MISS");
+
+    let raised = proxy.ask(PARAPHRASE).header("x-veracache-threshold", "1");
+    assert_eq!(result(raised.header("x-veracache-ttl", "0")).await, "MISS");
+    let exact = proxy.ask(PARAPHRASE).header("x-veracache-mode", "exact");
+    assert_eq!(result(exact.header("x-veracache-ttl", "0")).await, "MISS");
+    assert_eq!(
+        result(proxy.ask(PARAPHRASE)).await,
+        "HIT",
+        "a zero TTL stored nothing"
+    );
+
+    for (name, value) in [
+        ("x-veracache-mode", "loose"),
+        ("x-veracache-threshold", "2"),
+        ("x-veracache-threshold", "NaN"),
+        ("x-veracache-ttl", "-1"),
+        ("x-veracache-ttl", "soon"),
+    ] {
+        let response = proxy.ask(FRANCE).header(name, value).send().await.unwrap();
+        assert_eq!(response.status(), 400, "{name}: {value}");
+    }
+    let endless = proxy
+        .ask("how do I bake bread?")
+        .header("x-veracache-ttl", u64::MAX);
+    assert_eq!(result(endless).await, "MISS");
+    assert_eq!(result(proxy.ask("how do I bake bread?")).await, "HIT");
+}
+
+#[tokio::test]
+async fn an_entry_expires_after_its_ttl() {
+    let proxy = Harness::new().await;
+    send(proxy.ask(FRANCE).header("x-veracache-ttl", "1")).await;
+    assert_eq!(result(proxy.ask(FRANCE)).await, "HIT");
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    assert_eq!(result(proxy.ask(FRANCE)).await, "MISS");
+}
+
+#[tokio::test]
+async fn tenants_never_share_entries() {
+    let proxy = Harness::new().await;
+    send(proxy.ask(FRANCE)).await;
+    let as_other = |header: &str, value: &str| {
+        let body = chat(FRANCE, json!({}));
+        let request = proxy
+            .client
+            .post(format!("{}/v1/chat/completions", proxy.base));
+        request.header(header, value).json(&body)
+    };
+    assert_eq!(
+        result(as_other("authorization", "Bearer key-b")).await,
+        "MISS"
+    );
+    assert_eq!(result(as_other("api-key", "key-a")).await, "MISS");
+
+    // Naming a tenant is not proof of being one.
+    let spoof = as_other("authorization", "Bearer key-c").header("x-veracache-tenant", "key-a");
+    assert_eq!(result(spoof).await, "MISS");
+
+    // A shared placeholder key must not join callers with different real keys.
+    let placeholder = |key: &str| as_other("authorization", "Bearer none").header("api-key", key);
+    assert_eq!(result(placeholder("real-1")).await, "MISS");
+    assert_eq!(result(placeholder("real-2")).await, "MISS");
+    assert_eq!(result(placeholder("real-1")).await, "HIT");
+
+    for blank in ["", "Bearer", "Bearer "] {
+        let outcome = result(as_other("authorization", blank)).await;
+        assert_eq!(outcome, "BYPASS", "{blank:?} identifies nobody");
+    }
+}
+
+#[tokio::test]
+async fn a_trusted_gateway_names_the_tenant() {
+    let proxy = Harness::with(|config| {
+        config.tenant.source = TenantSource::Header;
+        config.tenant.trusted_gateway = true;
+    })
+    .await;
+    let ask = |tenant: &str| proxy.ask(FRANCE).header("x-veracache-tenant", tenant);
+    assert_eq!(result(ask("acme")).await, "MISS");
+    assert_eq!(result(ask("acme")).await, "HIT");
+    assert_eq!(result(ask("globex")).await, "MISS");
+    assert_eq!(result(proxy.ask(FRANCE)).await, "BYPASS");
+    let doubled = ask("acme").header("x-veracache-tenant", "globex");
+    assert_eq!(result(doubled).await, "BYPASS", "two values are ambiguous");
+}
+
+#[tokio::test]
+async fn single_mode_shares_one_cache() {
+    let proxy = Harness::with(|config| config.tenant.mode = TenantMode::Single).await;
+    send(proxy.ask(FRANCE)).await;
+    let body = chat(FRANCE, json!({}));
+    let anonymous = proxy
+        .client
+        .post(format!("{}/v1/chat/completions", proxy.base));
+    assert_eq!(result(anonymous.json(&body)).await, "HIT");
+}
+
+#[tokio::test]
+async fn a_streamed_miss_is_stored_and_served_in_both_forms() {
+    let proxy = Harness::new().await;
+    let (first, body) = send(proxy.ask_streaming(FRANCE)).await;
+    assert_eq!(first, "MISS");
+    assert_eq!(streamed_content(&body), "answer 1");
+
+    let response = proxy.ask_streaming(FRANCE).send().await.unwrap();
+    assert_eq!(response.headers()["x-veracache"], "HIT");
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let body = response.text().await.unwrap();
+    assert_eq!(streamed_content(&body), "answer 1");
+    assert!(body.contains("\"total_tokens\":9"), "{body}");
+
+    let (plain, body) = send(proxy.ask(FRANCE)).await;
+    assert_eq!(
+        (plain.as_str(), content(&body).as_str()),
+        ("HIT", "answer 1")
+    );
+    assert_eq!(proxy.upstream.calls(), 1);
+
+    send(proxy.ask(GERMANY)).await;
+    let (streamed, body) = send(proxy.ask_streaming(GERMANY)).await;
+    assert_eq!(streamed, "HIT", "a plain response also serves a stream");
+    assert_eq!(streamed_content(&body), "answer 2");
+}
+
+#[tokio::test]
+async fn an_entry_without_usage_does_not_serve_callers_who_need_it() {
+    let proxy = Harness::new().await;
+    let no_usage = || {
+        proxy.post(
+            "/v1/chat/completions",
+            &chat(FRANCE, json!({"stream": true})),
+        )
+    };
+    assert_eq!(result(no_usage()).await, "MISS");
+    assert_eq!(result(no_usage()).await, "HIT");
+    assert_eq!(result(proxy.ask(FRANCE)).await, "MISS");
+    assert_eq!(
+        result(proxy.ask(FRANCE)).await,
+        "HIT",
+        "replaced by a full one"
+    );
+    assert_eq!(result(no_usage()).await, "HIT");
+}
+
+#[tokio::test]
+async fn streams_that_do_not_complete_are_not_stored() {
+    let proxy = Harness::with(|config| config.policy.max_entry_bytes = 2_000).await;
+    for prompt in [
+        "please send a broken stream",
+        "please get cut off in the middle",
+        "please write a long answer",
+        "please fail this request",
+    ] {
+        for _ in 0..2 {
+            assert_eq!(
+                result(proxy.ask_streaming(prompt)).await,
+                "MISS",
+                "{prompt}"
+            );
+        }
+    }
+    let (_, body) = send(proxy.ask_streaming("please write a long answer")).await;
+    assert_eq!(streamed_content(&body).len(), 5_000);
+}
+
+#[tokio::test]
+async fn a_client_that_disconnects_stores_nothing() {
+    let proxy = Harness::new().await;
+    proxy.upstream.pause.store(300, Ordering::SeqCst);
+    let mut response = proxy.ask_streaming(FRANCE).send().await.unwrap();
+    let first = response.chunk().await.unwrap().unwrap();
+    assert!(
+        first.starts_with(b"data: "),
+        "chunks arrive as they are sent"
+    );
+    drop(response);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    proxy.upstream.pause.store(0, Ordering::SeqCst);
+    assert_eq!(result(proxy.ask_streaming(FRANCE)).await, "MISS");
+}
+
+#[tokio::test]
+async fn completions_are_cached_apart_from_chat() {
+    let proxy = Harness::new().await;
+    send(proxy.ask(FRANCE)).await;
+    let ask = |extra: Value| {
+        let mut body = json!({"model": "m", "prompt": FRANCE});
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        proxy.post("/v1/completions", &body)
+    };
+    let (first, original) = send(ask(json!({}))).await;
+    assert_eq!(first, "MISS");
+    assert_eq!(send(ask(json!({}))).await, ("HIT".into(), original));
+
+    let (streamed, body) = send(ask(json!({"stream": true}))).await;
+    assert_eq!(streamed, "HIT");
+    assert!(body.contains("\"text\":\"answer 2\"") && body.ends_with("data: [DONE]\n\n"));
+
+    let stream = json!({"stream": true, "max_tokens": 9});
+    assert_eq!(result(ask(stream.clone())).await, "MISS");
+    assert_eq!(result(ask(stream)).await, "HIT");
+    assert_eq!(result(ask(json!({"prompt": ["a", "b"]}))).await, "BYPASS");
+}
+
+#[tokio::test]
+async fn feedback_reaches_only_the_callers_own_entries() {
+    let proxy = Harness::with(|config| config.admin_token = Some(Secret("token".into()))).await;
+    send(proxy.ask(FRANCE)).await;
+    let hit = proxy.ask(FRANCE).send().await.unwrap();
+    let id = hit.headers()["x-veracache-entry-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    let report = |key: &str, token: &str, body: &Value| {
+        let request = proxy
+            .client
+            .post(format!("{}/veracache/feedback", proxy.base));
+        let request = request.bearer_auth(key).header("x-veracache-token", token);
+        let request = request.json(body);
+        async { request.send().await.unwrap().status().as_u16() }
+    };
+    let wrong = json!({"entry_id": id, "correct": false});
+    assert_eq!(report("key-a", "token", &wrong).await, 204);
+    assert_eq!(report("key-b", "token", &wrong).await, 404);
+    assert_eq!(report("key-a", "nope", &wrong).await, 401);
+    // The bearer token names the tenant here, so it cannot also be the admin.
+    assert_eq!(report("token", "", &wrong).await, 401);
+
+    let scored = json!({"entry_id": id, "correct": true, "score": 0.93});
+    assert_eq!(report("key-a", "token", &scored).await, 204);
+    for (body, status) in [
+        (json!({"entry_id": "ff", "correct": true}), 404),
+        (json!({"entry_id": "not an id", "correct": true}), 404),
+        (json!({"entry_id": id}), 400),
+        (json!({"entry_id": id, "correct": true, "score": 1.5}), 400),
+        (json!({"entry_id": id, "correct": true, "extra": 1}), 400),
+    ] {
+        assert_eq!(report("key-a", "token", &body).await, status, "{body}");
+    }
+    assert_eq!(proxy.upstream.calls(), 1);
+}
+
+#[tokio::test]
+async fn admin_endpoints_need_the_token() {
+    let proxy = Harness::with(|config| config.admin_token = Some(Secret("token".into()))).await;
+    for (method, path) in [
+        ("GET", "/metrics"),
+        ("GET", "/veracache/stats"),
+        ("DELETE", "/veracache/entries?tag=t"),
+    ] {
+        let call = |token: Option<&str>| {
+            let url = format!("{}{path}", proxy.base);
+            let mut request = proxy.client.request(method.parse().unwrap(), url);
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            async { request.send().await.unwrap().status().as_u16() }
+        };
+        assert_eq!(call(None).await, 401, "{path}");
+        assert_eq!(call(Some("nope")).await, 401, "{path}");
+        assert_eq!(call(Some("token")).await, 200, "{path}");
+    }
+    let health = proxy.client.get(format!("{}/healthz", proxy.base));
+    assert_eq!(health.send().await.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn entries_are_deleted_by_tag_and_version() {
+    let proxy = Harness::with(|config| config.policy.version = "v1".into()).await;
+    let delete = |query: &str| {
+        let url = format!("{}/veracache/entries{query}", proxy.base);
+        let request = proxy.client.delete(url);
+        async {
+            let response = request.send().await.unwrap();
+            let status = response.status().as_u16();
+            let body: Value = response.json().await.unwrap();
+            (status, body["deleted"].as_u64())
+        }
+    };
+    send(proxy.ask(FRANCE).header("x-veracache-tags", "geo, eu")).await;
+    send(proxy.ask(GERMANY).header("x-veracache-tags", "geo")).await;
+
+    assert_eq!(delete("").await, (400, None));
+    // A typo must not widen the match.
+    assert_eq!(delete("?tags=eu&version=v1").await, (400, None));
+    assert_eq!(delete("?older_than_secs=3600").await, (200, Some(0)));
+    assert_eq!(delete("?tag=eu&version=v2").await, (200, Some(0)));
+    assert_eq!(delete("?tag=eu").await, (200, Some(1)));
+    assert_eq!(result(proxy.ask(GERMANY)).await, "HIT");
+    assert_eq!(delete("?version=v1").await, (200, Some(1)));
+    assert_eq!(result(proxy.ask(GERMANY)).await, "MISS");
+}
+
+#[tokio::test]
+async fn metrics_count_every_result() {
+    let proxy = Harness::new().await;
+    send(proxy.ask(FRANCE)).await;
+    send(proxy.ask(FRANCE)).await;
+    send(proxy.ask(PARAPHRASE)).await;
+    send(proxy.ask(GERMANY)).await;
+    send(proxy.ask("भारत की राजधानी क्या है?")).await;
+    send(proxy.ask(FRANCE).header("x-veracache-mode", "off")).await;
+
+    let get = |path: &str| proxy.client.get(format!("{}{path}", proxy.base)).send();
+    let stats: Value = get("/veracache/stats").await.unwrap().json().await.unwrap();
+    assert_eq!(
+        stats,
+        json!({
+            "exact_hits": 1, "semantic_hits": 1, "misses": 3, "bypasses": 1, "hit_rate": 0.4,
+            "guard_rejects": {"entity": 1}, "language_refusals": 1, "errors": 0,
+        })
+    );
+
+    let text = get("/metrics").await.unwrap().text().await.unwrap();
+    for line in [
+        "veracache_requests_total{result=\"hit\",kind=\"exact\"} 1",
+        "veracache_requests_total{result=\"hit\",kind=\"semantic\"} 1",
+        "veracache_requests_total{result=\"miss\",kind=\"\"} 3",
+        "veracache_requests_total{result=\"bypass\",kind=\"\"} 1",
+        "veracache_guard_rejects_total{guard=\"entity\"} 1",
+        "veracache_language_refusals_total 1",
+        "veracache_errors_total 0",
+        "veracache_lookup_seconds_count 5",
+        "veracache_embed_seconds_count 4",
+    ] {
+        assert!(text.lines().any(|found| found == line), "{line}\n{text}");
+    }
+    assert!(text.contains("veracache_store_seconds_bucket"));
+}
