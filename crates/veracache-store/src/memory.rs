@@ -118,7 +118,7 @@ impl Bucket {
 
     fn search_all(&self, vector: &[f32], now: SystemTime) -> Result<Vec<Candidate>> {
         let mut candidates = Vec::new();
-        for entry in self.entries.values().filter(|e| !is_expired(e, now)) {
+        for entry in self.entries.values().filter(|e| !e.is_expired(now)) {
             if entry.embedding.len() != vector.len() {
                 return Err(Error::Store("vector dimension mismatch".into()));
             }
@@ -129,8 +129,8 @@ impl Bucket {
 
     // The index holds expired entries, so widen the search until k live ones
     // are found. Scores are recomputed because the index is approximate.
-    // ponytail: a namespace of mostly expired entries degrades toward a full
-    // scan; evict expired entries in the background if that shows up.
+    // A namespace of mostly expired entries degrades toward a full scan until
+    // `purge_expired` runs.
     fn search_index(
         &self,
         index: &Index,
@@ -152,7 +152,7 @@ impl Bucket {
                 .keys
                 .iter()
                 .filter_map(|slot| self.entries.get(self.keys.get(slot)?))
-                .filter(|entry| !is_expired(entry, now))
+                .filter(|entry| !entry.is_expired(now))
                 .filter_map(|entry| scored(entry, vector))
                 .collect();
             if candidates.len() >= k || fetch >= index.size() {
@@ -241,6 +241,27 @@ impl MemoryStore {
             .write()
             .map_err(|_| Error::Store("lock poisoned".into()))
     }
+
+    fn remove_where(&self, remove: impl Fn(&CacheEntry) -> bool) -> Result<u64> {
+        let mut guard = self.write()?;
+        let State { namespaces, ids } = &mut *guard;
+        let mut removed = 0;
+        for bucket in namespaces.values_mut() {
+            let matched: Vec<_> = bucket
+                .entries
+                .iter()
+                .filter(|(_, entry)| remove(entry))
+                .map(|(key, entry)| (*key, entry.id))
+                .collect();
+            for (key, id) in matched {
+                bucket.remove(&key)?;
+                ids.remove(&id);
+                removed += 1;
+            }
+        }
+        namespaces.retain(|_, bucket| !bucket.entries.is_empty());
+        Ok(removed)
+    }
 }
 
 impl Default for MemoryStore {
@@ -289,54 +310,45 @@ impl VectorStore for MemoryStore {
             .namespaces
             .get(ns)
             .and_then(|bucket| bucket.entries.get(key_hash))
-            .filter(|entry| !is_expired(entry, now))
+            .filter(|entry| !entry.is_expired(now))
             .cloned())
     }
 
     async fn delete(&self, filter: DeleteFilter) -> Result<u64> {
-        let mut guard = self.write()?;
-        let State { namespaces, ids } = &mut *guard;
-        let mut deleted = 0;
-        for bucket in namespaces.values_mut() {
-            let matched: Vec<_> = bucket
-                .entries
-                .iter()
-                .filter(|(_, entry)| matches(&filter, entry))
-                .map(|(key, entry)| (*key, entry.id))
-                .collect();
-            for (key, id) in matched {
-                bucket.remove(&key)?;
-                ids.remove(&id);
-                deleted += 1;
-            }
-        }
-        namespaces.retain(|_, bucket| !bucket.entries.is_empty());
-        Ok(deleted)
+        self.remove_where(|entry| matches(&filter, entry))
     }
 
-    async fn record_feedback(&self, id: EntryId, fb: Feedback) -> Result<()> {
+    async fn record_feedback(
+        &self,
+        tenant_hash: &[u8; 32],
+        id: EntryId,
+        fb: Feedback,
+    ) -> Result<bool> {
+        let now = (self.clock)();
         let mut state = self.write()?;
         let Some((ns, key)) = state.ids.get(&id).copied() else {
-            return Err(Error::Store("entry not found".into()));
+            return Ok(false);
         };
         let entry = state
             .namespaces
             .get_mut(&ns)
             .and_then(|bucket| bucket.entries.get_mut(&key))
-            .ok_or_else(|| Error::Store("entry not found".into()))?;
-        if !fb.correct {
-            entry.stats.false_hit_reports += 1;
-        }
-        Ok(())
+            .filter(|entry| entry.tenant_hash == *tenant_hash && !entry.is_expired(now));
+        let Some(entry) = entry else {
+            return Ok(false);
+        };
+        entry.record(fb);
+        Ok(true)
+    }
+
+    async fn purge_expired(&self) -> Result<u64> {
+        let now = (self.clock)();
+        self.remove_where(|entry| entry.is_expired(now))
     }
 }
 
 fn store_error(error: impl std::fmt::Display) -> Error {
     Error::Store(error.to_string())
-}
-
-fn is_expired(entry: &CacheEntry, now: SystemTime) -> bool {
-    entry.ttl.is_some_and(|ttl| entry.created_at + ttl <= now)
 }
 
 fn matches(filter: &DeleteFilter, entry: &CacheEntry) -> bool {
@@ -356,7 +368,7 @@ fn matches(filter: &DeleteFilter, entry: &CacheEntry) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use veracache_core::{EntryStats, ResponseMeta};
+    use veracache_core::ResponseMeta;
 
     use super::*;
 
@@ -378,6 +390,7 @@ mod tests {
         CacheEntry {
             id: EntryId(id.into()),
             namespace: NS,
+            tenant_hash: [0; 32],
             key_hash,
             prompt_text: None,
             analyzed: None,
@@ -388,8 +401,7 @@ mod tests {
             ttl: None,
             tags: Vec::new(),
             version: None,
-            stats: EntryStats::default(),
-            threshold_override: None,
+            evidence: Vec::new(),
         }
     }
 
@@ -565,23 +577,14 @@ mod tests {
         assert_eq!(store.get_exact(&NS, &[1; 32]).await.unwrap(), None);
         assert!(store.get_exact(&other, &[1; 32]).await.unwrap().is_some());
 
-        let correct = Feedback { correct: false };
-        store.record_feedback(EntryId(1), correct).await.unwrap();
+        let wrong = Feedback {
+            correct: false,
+            score: 0.9,
+        };
+        let recorded = store.record_feedback(&[0; 32], EntryId(1), wrong).await;
+        assert!(recorded.unwrap());
         let found = store.get_exact(&other, &[1; 32]).await.unwrap().unwrap();
-        assert_eq!(found.stats.false_hit_reports, 1);
-    }
-
-    #[tokio::test]
-    async fn correct_feedback_changes_no_counter() {
-        let store = MemoryStore::new();
-        let stored = entry(1, vec![1.0]);
-        store.upsert(stored.clone()).await.unwrap();
-
-        let fb = Feedback { correct: true };
-        store.record_feedback(stored.id, fb).await.unwrap();
-
-        let found = store.get_exact(&NS, &stored.key_hash).await.unwrap();
-        assert_eq!(found.unwrap().stats, EntryStats::default());
+        assert_eq!(found.evidence[0].wrong, 1);
     }
 
     #[tokio::test]
@@ -628,8 +631,12 @@ mod tests {
         };
         assert_eq!(store.delete(filter).await.unwrap(), 20);
 
-        let fb = Feedback { correct: false };
-        assert!(store.record_feedback(EntryId(1), fb).await.is_err());
+        let fb = Feedback {
+            correct: false,
+            score: 0.9,
+        };
+        let recorded = store.record_feedback(&[0; 32], EntryId(1), fb).await;
+        assert!(!recorded.unwrap());
     }
 
     #[tokio::test]

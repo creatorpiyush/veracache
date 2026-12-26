@@ -1,6 +1,6 @@
 # Architecture: veracache
 
-Status: partly built. The lookup pipeline with guards, the English language check, decision records, both embedders, the memory store, and the `eval`, `replay`, and `inspect` commands exist. Everything else here is design.
+Status: partly built. The lookup pipeline with guards, the English language check, decision records, both embedders, the memory store, the proxy, and all CLI commands exist. Everything else here is design.
 
 ## 1. Overview
 
@@ -40,7 +40,7 @@ Dependencies point one way, toward `veracache-core`.
 | `veracache` | `Cache` API, config, default composition | core, embed, store, guard |
 | `veracache-eval` | Replay, sweep, recommendation, reports | veracache |
 | `veracache-proxy` | axum server, SSE tee and replay, admin endpoints | veracache |
-| `veracache-cli` | `veracache` binary: `serve`, `eval`, `replay`, `stats`, `inspect` | proxy, eval |
+| `veracache-cli` | `veracache` binary: `serve`, `eval`, `replay`, `inspect` | proxy, eval |
 | `veracache-node`, `veracache-py` | Bindings | veracache |
 
 The pipeline in core knows only traits, so every test can use fakes. Core has no network or ONNX dependency.
@@ -61,7 +61,8 @@ pub trait VectorStore: Send + Sync {
     async fn search(&self, ns: &Namespace, vector: &[f32], k: usize) -> Result<Vec<Candidate>>;
     async fn get_exact(&self, ns: &Namespace, key_hash: &[u8; 32]) -> Result<Option<CacheEntry>>;
     async fn delete(&self, filter: DeleteFilter) -> Result<u64>;
-    async fn record_feedback(&self, id: EntryId, fb: Feedback) -> Result<()>;
+    async fn record_feedback(&self, tenant_hash: &[u8; 32], id: EntryId, fb: Feedback) -> Result<bool>;
+    async fn purge_expired(&self) -> Result<u64>;
 }
 
 pub trait Analyzer: Send + Sync {
@@ -88,12 +89,11 @@ pub trait Reranker: Send + Sync {
 
 ```
 CacheEntry {
-  id, namespace, key_hash,
+  id, namespace, tenant_hash, key_hash,
   prompt_text?, analyzed_features?, embedding,
   response, response_meta { model, finish_reason, token counts },
   created_at, ttl, tags[], version,
-  stats { hits, false_hit_reports, last_hit_at },
-  threshold_override?          // learned per entry
+  evidence [ { level, correct, wrong } ]   // feedback counts by similarity
 }
 ```
 
@@ -183,9 +183,14 @@ client ──► axum handler ──► parse ──► Cache::lookup
 ```
 
 - **Passthrough**: unknown routes forward unchanged.
-- **Client disconnect** on a streaming miss stores nothing, because no clean `[DONE]` arrived.
+- **Isolation by default**: the proxy lists the request fields that never change an answer, such as `user` and `stream`. Every other field, including ones it does not know, goes into the namespace, so an unknown field costs a miss and never a wrong hit.
+- **Duplicate keys**: a body that repeats a JSON key is not cached. Upstream might read a different one than the proxy did, and the answer would be stored under the wrong prompt.
+- **Two forms, one entry**: streamed and plain requests share entries. An entry stored from a stream without token usage does not serve a caller who expects usage.
+- **Client disconnect** on a streaming miss stores nothing and drops the upstream request, so it stops generating.
 - **Size limit**: past `max_entry_bytes` the buffer drops and streaming continues.
-- **Tenant resolution** runs before cache access, from the configured source. The default is a hash of the caller's API key. A client's tenant header is trusted only behind a trusted gateway.
+- **Tenant resolution** runs before cache access, from the configured source. The default is a hash of every credential header the caller sent. A caller with none is not cached. A client's tenant header is trusted only behind a trusted gateway.
+- **Feedback** is scoped by `tenant_hash`: an id from another tenant is not found.
+- **Lookup deadline**: a lookup slower than `lookup_timeout_ms` is a miss, so a slow store or embedder cannot stall a request.
 - **Startup validation** rejects unsafe configs instead of warning: multi-tenant mode with no tenant source, or admin endpoints off loopback with no token.
 
 ## 10. Eval

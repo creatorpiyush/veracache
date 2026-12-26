@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 
 use crate::{
@@ -16,6 +18,21 @@ pub trait Embedder: Send + Sync {
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>>;
 }
 
+#[async_trait]
+impl<E: Embedder + ?Sized> Embedder for Arc<E> {
+    fn id(&self) -> &str {
+        (**self).id()
+    }
+
+    fn dim(&self) -> usize {
+        (**self).dim()
+    }
+
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        (**self).embed(texts).await
+    }
+}
+
 /// Stores cache entries and searches them within a namespace.
 #[async_trait]
 pub trait VectorStore: Send + Sync {
@@ -27,8 +44,17 @@ pub trait VectorStore: Send + Sync {
     async fn get_exact(&self, ns: &Namespace, key_hash: &[u8; 32]) -> Result<Option<CacheEntry>>;
     /// Deletes matching entries and returns how many were removed.
     async fn delete(&self, filter: DeleteFilter) -> Result<u64>;
-    /// Records feedback against an entry.
-    async fn record_feedback(&self, id: EntryId, fb: Feedback) -> Result<()>;
+    /// Records feedback against an entry. Returns false, and changes nothing,
+    /// if the entry does not exist or belongs to another tenant.
+    async fn record_feedback(
+        &self,
+        tenant_hash: &[u8; 32],
+        id: EntryId,
+        fb: Feedback,
+    ) -> Result<bool>;
+    /// Deletes expired entries to reclaim space, and returns how many. Reads
+    /// never return an expired entry, whether or not this has run.
+    async fn purge_expired(&self) -> Result<u64>;
 }
 
 /// Extracts guard features from a prompt.

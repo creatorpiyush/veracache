@@ -77,8 +77,12 @@ impl VectorStore for EmptyStore {
         Ok(0)
     }
 
-    async fn record_feedback(&self, _: EntryId, _: Feedback) -> Result<()> {
-        Ok(())
+    async fn record_feedback(&self, _: &[u8; 32], _: EntryId, _: Feedback) -> Result<bool> {
+        Ok(false)
+    }
+
+    async fn purge_expired(&self) -> Result<u64> {
+        Ok(0)
     }
 }
 

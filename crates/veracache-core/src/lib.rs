@@ -16,10 +16,11 @@ pub use error::{Error, Result};
 pub use namespace::{NAMESPACE_FORMAT_VERSION, NamespaceParts};
 pub use normalize::{key_hash, normalize};
 pub use pipeline::{
-    Cache, CacheConfig, CacheRequest, CandidateTrace, Decision, Hit, Outcome, SetOptions,
+    Cache, CacheConfig, CacheRequest, CandidateTrace, Decision, Hit, LookupOptions, Outcome,
+    SetOptions,
 };
 pub use traits::{Analyzer, Embedder, Guard, Reranker, VectorStore};
 pub use types::{
-    Analyzed, CacheEntry, Candidate, DeleteFilter, EntryId, EntryStats, Feedback, LanguageCheck,
-    Namespace, RejectReason, ResponseMeta,
+    Analyzed, CacheEntry, Candidate, DeleteFilter, EntryId, Evidence, Feedback, LanguageCheck,
+    Namespace, RejectReason, ResponseMeta, tenant_hash,
 };

@@ -5,13 +5,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use veracache_core::{
-    CacheEntry, DeleteFilter, EntryId, EntryStats, Feedback, Namespace, ResponseMeta, VectorStore,
+    CacheEntry, DeleteFilter, EntryId, Evidence, Feedback, Namespace, ResponseMeta, VectorStore,
 };
 
 use crate::Clock;
 
 const NS_A: Namespace = Namespace([1; 32]);
 const NS_B: Namespace = Namespace([2; 32]);
+const TENANT: [u8; 32] = [7; 32];
+const OTHER_TENANT: [u8; 32] = [8; 32];
+const WRONG: Feedback = Feedback {
+    correct: false,
+    score: 0.91,
+};
+const CORRECT: Feedback = Feedback {
+    correct: true,
+    score: 0.95,
+};
 
 /// A clock tests can move forward.
 struct TestClock(Arc<AtomicU64>);
@@ -38,6 +48,7 @@ fn entry(id: u8, namespace: Namespace, embedding: Vec<f32>) -> CacheEntry {
     CacheEntry {
         id: EntryId(id.into()),
         namespace,
+        tenant_hash: TENANT,
         key_hash: [id; 32],
         prompt_text: Some(format!("prompt {id}")),
         analyzed: None,
@@ -48,8 +59,7 @@ fn entry(id: u8, namespace: Namespace, embedding: Vec<f32>) -> CacheEntry {
         ttl: None,
         tags: Vec::new(),
         version: None,
-        stats: EntryStats::default(),
-        threshold_override: None,
+        evidence: Vec::new(),
     }
 }
 
@@ -63,7 +73,11 @@ pub async fn run<S: VectorStore>(make: impl Fn(Clock) -> S) {
     search_rejects_dimension_mismatch(&make(fresh())).await;
     delete_by_each_field(&make).await;
     empty_delete_filter_matches_nothing(&make(fresh())).await;
-    feedback_requires_a_known_entry(&make(fresh())).await;
+    feedback_accumulates_by_level(&make(fresh())).await;
+    feedback_is_scoped_to_the_tenant(&make(fresh())).await;
+
+    let (time, clock) = TestClock::new();
+    purge_removes_only_expired_entries(&make(clock), &time).await;
 
     let (time, clock) = TestClock::new();
     expired_entries_are_never_returned(&make(clock), &time).await;
@@ -115,12 +129,8 @@ async fn upsert_replaces_by_key_hash(store: &impl VectorStore) {
         Some(second)
     );
     assert_eq!(store.search(&NS_A, &[1.0, 0.0], 5).await.unwrap().len(), 1);
-    assert!(
-        store
-            .record_feedback(first.id, Feedback { correct: false })
-            .await
-            .is_err()
-    );
+    let recorded = store.record_feedback(&TENANT, first.id, WRONG).await;
+    assert!(!recorded.unwrap(), "the replaced entry is gone");
 }
 
 async fn search_is_scoped_ordered_and_limited(store: &impl VectorStore) {
@@ -213,23 +223,68 @@ async fn empty_delete_filter_matches_nothing(store: &impl VectorStore) {
     assert_eq!(store.delete(DeleteFilter::default()).await.unwrap(), 0);
 }
 
-async fn feedback_requires_a_known_entry(store: &impl VectorStore) {
+async fn feedback_accumulates_by_level(store: &impl VectorStore) {
+    let stored = entry(1, NS_A, vec![1.0, 0.0]);
+    store.upsert(stored.clone()).await.unwrap();
+    for feedback in [CORRECT, WRONG, CORRECT] {
+        let recorded = store.record_feedback(&TENANT, stored.id, feedback).await;
+        assert!(recorded.unwrap());
+    }
+
+    let expected = [
+        Evidence {
+            level: 91,
+            correct: 0,
+            wrong: 1,
+        },
+        Evidence {
+            level: 95,
+            correct: 2,
+            wrong: 0,
+        },
+    ];
+    let exact = store.get_exact(&NS_A, &stored.key_hash).await.unwrap();
+    assert_eq!(exact.unwrap().evidence, expected);
+    let found = store.search(&NS_A, &[1.0, 0.0], 1).await.unwrap();
+    assert_eq!(found[0].entry.evidence, expected);
+
+    store.upsert(stored.clone()).await.unwrap();
+    let replaced = store.get_exact(&NS_A, &stored.key_hash).await.unwrap();
+    assert!(
+        replaced.unwrap().evidence.is_empty(),
+        "evidence about a replaced response must not carry over"
+    );
+}
+
+async fn feedback_is_scoped_to_the_tenant(store: &impl VectorStore) {
     let stored = entry(1, NS_A, vec![1.0, 0.0]);
     store.upsert(stored.clone()).await.unwrap();
 
-    store
-        .record_feedback(stored.id, Feedback { correct: false })
-        .await
-        .unwrap();
-    let found = store.get_exact(&NS_A, &stored.key_hash).await.unwrap();
-    assert_eq!(found.unwrap().stats.false_hit_reports, 1);
+    let unknown = store.record_feedback(&TENANT, EntryId(99), WRONG).await;
+    assert!(!unknown.unwrap());
+    let foreign = store.record_feedback(&OTHER_TENANT, stored.id, WRONG).await;
+    assert!(!foreign.unwrap());
 
-    assert!(
-        store
-            .record_feedback(EntryId(99), Feedback { correct: true })
-            .await
-            .is_err()
-    );
+    let found = store.get_exact(&NS_A, &stored.key_hash).await.unwrap();
+    assert!(found.unwrap().evidence.is_empty());
+}
+
+async fn purge_removes_only_expired_entries(store: &impl VectorStore, time: &TestClock) {
+    let mut expiring = entry(1, NS_A, vec![1.0, 0.0]);
+    expiring.ttl = Some(Duration::from_secs(10));
+    let mut endless = entry(2, NS_A, vec![1.0, 0.0]);
+    endless.ttl = Some(Duration::MAX);
+    store.upsert(expiring).await.unwrap();
+    store.upsert(endless.clone()).await.unwrap();
+    store.upsert(entry(3, NS_B, vec![1.0, 0.0])).await.unwrap();
+    assert_eq!(store.purge_expired().await.unwrap(), 0);
+
+    time.set(1_010);
+    assert_eq!(store.purge_expired().await.unwrap(), 1);
+    assert_eq!(store.purge_expired().await.unwrap(), 0);
+    let found = store.search(&NS_A, &[1.0, 0.0], 5).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].entry.id, endless.id);
 }
 
 async fn expired_entries_are_never_returned(store: &impl VectorStore, time: &TestClock) {

@@ -7,9 +7,9 @@ use serde_json::Value;
 
 use crate::context::is_system;
 use crate::{
-    Analyzed, Analyzer, CacheEntry, ChatMessage, ContextMode, Embedder, EntryId, EntryStats, Error,
-    Guard, LanguageCheck, Namespace, NamespaceParts, RejectReason, ResponseMeta, Result,
-    VectorStore, context_fingerprint, key_hash, normalize,
+    Analyzed, Analyzer, CacheEntry, ChatMessage, ContextMode, DeleteFilter, Embedder, EntryId,
+    Error, Feedback, Guard, LanguageCheck, Namespace, NamespaceParts, RejectReason, ResponseMeta,
+    Result, VectorStore, context_fingerprint, key_hash, normalize, tenant_hash,
 };
 
 /// Lookup settings.
@@ -51,6 +51,16 @@ pub struct CacheRequest<'a> {
     /// Route, which selects its guards. Take it from server configuration,
     /// never from client input, or a client could turn guards off.
     pub route: &'a str,
+}
+
+/// Per-lookup settings. Each one can only make a lookup stricter, so it is safe
+/// to fill them in from client input.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LookupOptions {
+    /// Skips semantic search.
+    pub exact_only: bool,
+    /// Raises the threshold. A value below the configured one has no effect.
+    pub min_threshold: Option<f32>,
 }
 
 /// Optional settings for a stored response.
@@ -131,6 +141,7 @@ pub struct Cache {
     analyzer: Arc<dyn Analyzer>,
     guards: Vec<Arc<dyn Guard>>,
     route_guards: HashMap<String, Vec<Arc<dyn Guard>>>,
+    route_thresholds: HashMap<String, f32>,
     config: CacheConfig,
     errors: AtomicU64,
     language_refusals: AtomicU64,
@@ -151,6 +162,7 @@ impl Cache {
             analyzer,
             guards,
             route_guards: HashMap::new(),
+            route_thresholds: HashMap::new(),
             config,
             errors: AtomicU64::new(0),
             language_refusals: AtomicU64::new(0),
@@ -168,6 +180,12 @@ impl Cache {
         self
     }
 
+    /// Replaces the threshold for one route.
+    pub fn with_route_threshold(mut self, route: impl Into<String>, threshold: f32) -> Self {
+        self.route_thresholds.insert(route.into(), threshold);
+        self
+    }
+
     /// Looks up a request. `None` means call upstream.
     pub async fn get(&self, request: &CacheRequest<'_>) -> Option<Hit> {
         self.decide(request).await.1
@@ -175,7 +193,16 @@ impl Cache {
 
     /// Looks up a request and reports how the decision was reached.
     pub async fn decide(&self, request: &CacheRequest<'_>) -> (Decision, Option<Hit>) {
-        let (decision, hit) = self.run(request).await;
+        self.decide_with(request, LookupOptions::default()).await
+    }
+
+    /// Like [`Cache::decide`], with settings for this lookup only.
+    pub async fn decide_with(
+        &self,
+        request: &CacheRequest<'_>,
+        options: LookupOptions,
+    ) -> (Decision, Option<Hit>) {
+        let (decision, hit) = self.run(request, options).await;
         tracing::debug!(
             target: "veracache::decision",
             threshold = decision.threshold,
@@ -186,9 +213,21 @@ impl Cache {
         (decision, hit)
     }
 
-    async fn run(&self, request: &CacheRequest<'_>) -> (Decision, Option<Hit>) {
+    // Most specific first: route, then global. A caller can only raise it.
+    fn threshold(&self, route: &str, options: LookupOptions) -> f32 {
+        let configured = self.route_thresholds.get(route);
+        let configured = *configured.unwrap_or(&self.config.threshold);
+        // f32::max ignores NaN, so a NaN from a caller changes nothing.
+        configured.max(options.min_threshold.unwrap_or(configured))
+    }
+
+    async fn run(
+        &self,
+        request: &CacheRequest<'_>,
+        options: LookupOptions,
+    ) -> (Decision, Option<Hit>) {
         let mut decision = Decision {
-            threshold: self.config.threshold,
+            threshold: self.threshold(request.route, options),
             candidates: Vec::new(),
             outcome: Outcome::Bypassed,
         };
@@ -197,7 +236,7 @@ impl Cache {
         };
         let guards = self.route_guards.get(request.route);
         let guards = guards.unwrap_or(&self.guards);
-        let hit = match self.lookup(&key, guards, &mut decision).await {
+        let hit = match self.lookup(&key, guards, options, &mut decision).await {
             Ok(hit) => hit,
             Err(error) => {
                 self.errors.fetch_add(1, Ordering::Relaxed);
@@ -220,12 +259,30 @@ impl Cache {
             return;
         };
         if self
-            .store_entry(key, response, response_meta, options)
+            .store_entry(key, request.tenant, response, response_meta, options)
             .await
             .is_err()
         {
             self.errors.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Records whether an entry's response was correct for a query that scored
+    /// `feedback.score` against it. Returns false if `tenant` has no such entry.
+    pub async fn feedback(&self, tenant: &str, id: EntryId, feedback: Feedback) -> Result<bool> {
+        self.store
+            .record_feedback(&tenant_hash(tenant), id, feedback)
+            .await
+    }
+
+    /// Deletes matching entries and returns how many were removed.
+    pub async fn delete(&self, filter: DeleteFilter) -> Result<u64> {
+        self.store.delete(filter).await
+    }
+
+    /// Deletes expired entries to reclaim space, and returns how many.
+    pub async fn purge_expired(&self) -> Result<u64> {
+        self.store.purge_expired().await
     }
 
     /// Counts failures that were turned into misses or skipped stores.
@@ -280,6 +337,7 @@ impl Cache {
         &self,
         key: &Key,
         guards: &[Arc<dyn Guard>],
+        options: LookupOptions,
         decision: &mut Decision,
     ) -> Result<Option<Hit>> {
         if let Some(entry) = self.store.get_exact(&key.namespace, &key.key_hash).await? {
@@ -289,6 +347,11 @@ impl Cache {
                 score: 1.0,
                 exact: true,
             }));
+        }
+
+        if options.exact_only {
+            decision.outcome = Outcome::Miss;
+            return Ok(None);
         }
 
         let query = self.analyzer.analyze(&key.normalized)?;
@@ -305,7 +368,7 @@ impl Cache {
 
         let mut hit = None;
         for candidate in candidates {
-            let eligible = hit.is_none() && candidate.score >= self.config.threshold;
+            let eligible = hit.is_none() && candidate.score >= decision.threshold;
             let rejects = if eligible {
                 self.rejects(&query, &candidate.entry, guards)
             } else {
@@ -362,6 +425,7 @@ impl Cache {
     async fn store_entry(
         &self,
         key: Key,
+        tenant: &str,
         response: Vec<u8>,
         response_meta: ResponseMeta,
         options: SetOptions,
@@ -372,6 +436,7 @@ impl Cache {
             .upsert(CacheEntry {
                 id: entry_id(&key),
                 namespace: key.namespace,
+                tenant_hash: tenant_hash(tenant),
                 key_hash: key.key_hash,
                 prompt_text: Some(key.normalized),
                 analyzed: Some(analyzed),
@@ -382,8 +447,7 @@ impl Cache {
                 ttl: options.ttl,
                 tags: options.tags,
                 version: options.version,
-                stats: EntryStats::default(),
-                threshold_override: None,
+                evidence: Vec::new(),
             })
             .await
     }
@@ -503,7 +567,11 @@ mod tests {
             unimplemented!()
         }
 
-        async fn record_feedback(&self, _: EntryId, _: Feedback) -> Result<()> {
+        async fn record_feedback(&self, _: &[u8; 32], _: EntryId, _: Feedback) -> Result<bool> {
+            unimplemented!()
+        }
+
+        async fn purge_expired(&self) -> Result<u64> {
             unimplemented!()
         }
     }
@@ -781,8 +849,78 @@ mod tests {
         assert_eq!(entry.tags, ["tag"]);
         assert_eq!(entry.version.as_deref(), Some("v1"));
         assert!(entry.created_at >= before);
-        assert_eq!(entry.stats, EntryStats::default());
-        assert_eq!(entry.threshold_override, None);
+        assert_eq!(entry.tenant_hash, tenant_hash("tenant"));
+        assert!(entry.evidence.is_empty());
+    }
+
+    #[tokio::test]
+    async fn exact_only_lookups_skip_semantic_search() {
+        let harness = Harness::new(CacheConfig::default());
+        let stored = [msg("user", "hello")];
+        harness.set(&request(&stored)).await;
+        *harness.store.score.lock().unwrap() = 1.0;
+        let options = LookupOptions {
+            exact_only: true,
+            ..LookupOptions::default()
+        };
+
+        let query = [msg("user", "hi")];
+        let (decision, hit) = harness.cache.decide_with(&request(&query), options).await;
+        assert_eq!((decision.outcome, hit), (Outcome::Miss, None));
+        assert_eq!(harness.embed_calls(), 1, "only the store embedded");
+
+        let (decision, _) = harness.cache.decide_with(&request(&stored), options).await;
+        assert_eq!(decision.outcome, Outcome::ExactHit);
+    }
+
+    #[tokio::test]
+    async fn a_caller_can_only_raise_the_threshold() {
+        let harness = Harness::new(CacheConfig::default());
+        harness.set(&request(&[msg("user", "hello")])).await;
+        *harness.store.score.lock().unwrap() = 0.90;
+        let query = [msg("user", "hi")];
+        let cases = [
+            (None, 0.88, true),
+            (Some(0.5), 0.88, true),
+            (Some(-1.0), 0.88, true),
+            (Some(f32::NAN), 0.88, true),
+            (Some(0.95), 0.95, false),
+        ];
+        for (min_threshold, applied, hits) in cases {
+            let options = LookupOptions {
+                min_threshold,
+                ..LookupOptions::default()
+            };
+            let (decision, hit) = harness.cache.decide_with(&request(&query), options).await;
+            assert_eq!(decision.threshold, applied, "{min_threshold:?}");
+            assert_eq!(hit.is_some(), hits, "{min_threshold:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_route_threshold_replaces_the_global_one() {
+        let mut harness = Harness::new(CacheConfig::default());
+        harness.cache = harness
+            .cache
+            .with_route_threshold("strict", 0.95)
+            .with_route_threshold("loose", 0.80);
+        harness.set(&request(&[msg("user", "hello")])).await;
+        *harness.store.score.lock().unwrap() = 0.90;
+
+        let query = [msg("user", "hi")];
+        for (route, applied, hits) in [
+            ("", 0.88, true),
+            ("strict", 0.95, false),
+            ("loose", 0.80, true),
+        ] {
+            let request = CacheRequest {
+                route,
+                ..request(&query)
+            };
+            let (decision, hit) = harness.cache.decide(&request).await;
+            assert_eq!(decision.threshold, applied, "{route}");
+            assert_eq!(hit.is_some(), hits, "{route}");
+        }
     }
 
     #[tokio::test]

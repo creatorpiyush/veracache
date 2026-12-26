@@ -1,0 +1,52 @@
+# Example proxy config. Every value shown is the default unless noted.
+# Environment variables override it: VERACACHE_UPSTREAM__BASE_URL sets
+# base_url in [upstream], VERACACHE_ADMIN_TOKEN sets admin_token.
+
+# The proxy refuses to start on any address other than loopback without a token.
+listen = "127.0.0.1:8080"
+# admin_token = "..."               # sent as x-veracache-token
+
+[upstream]
+# What your client's base URL would be without the proxy.
+base_url = "https://api.openai.com/v1"
+idle_timeout_secs = 600
+
+[tenant]
+mode = "shared"                     # shared: callers are kept apart. single: one cache for everyone
+source = "api_key"                  # api_key: a hash of the caller's key. header: x-veracache-tenant
+trusted_gateway = false             # must be true to use source = "header"
+
+[policy]
+max_temperature = 0.3               # requests above this are never cached
+cache_tool_calls = false
+max_entry_bytes = 1048576           # larger responses are delivered, not stored
+ttl_secs = 86400
+version = ""                        # change it to start an empty cache
+lookup_timeout_ms = 2000            # a slower lookup counts as a miss
+
+[log]
+format = "text"                     # or json
+level = "info"                      # "info,veracache::decision=debug" logs every decision
+
+[cache]
+threshold = 0.88
+k = 5
+prior_turns = 0                     # 0 caches single questions only, never follow-ups
+
+[cache.embedder]
+kind = "local"                      # bge-small-en-v1.5, downloaded on first run
+model_cache = ".fastembed_cache"
+# kind = "remote"                   # any OpenAI-compatible /embeddings API
+# base_url = "https://api.openai.com/v1"
+# model = "text-embedding-3-small"
+# dim = 1536
+# api_key = "..."                   # better set as VERACACHE_CACHE__EMBEDDER__API_KEY
+
+[cache.store]
+kind = "memory"
+
+# Overrides for one model. Not set by default.
+# [cache.routes."gpt-4o-mini"]
+# threshold = 0.92
+# disabled_guards = ["length_ratio"]
+# max_length_ratio = 8.0

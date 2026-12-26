@@ -79,7 +79,11 @@ impl VectorStore for FailingStore {
         Err(Error::Store("down".into()))
     }
 
-    async fn record_feedback(&self, _: EntryId, _: Feedback) -> Result<()> {
+    async fn record_feedback(&self, _: &[u8; 32], _: EntryId, _: Feedback) -> Result<bool> {
+        Err(Error::Store("down".into()))
+    }
+
+    async fn purge_expired(&self) -> Result<u64> {
         Err(Error::Store("down".into()))
     }
 }

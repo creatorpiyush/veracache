@@ -28,6 +28,10 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: Swatinem/rust-cache@v2.9.3
       - run: cargo test --workspace
+      # An unmodified OpenAI SDK client against the built proxy.
+      - run: cargo build -p veracache-cli
+      - run: npm ci && npm test
+        working-directory: tests/sdk
 
   msrv:
     runs-on: ubuntu-latest

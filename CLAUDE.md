@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Early development: exact and semantic lookup, guards, the English language check (other languages get exact matches only), decision records, both embedders, the memory store, and the eval CLI (`eval`, `replay`, `inspect`) work. The proxy, other stores, and bindings are not built. The design is in `ARCH.md`.
+Early development: exact and semantic lookup, guards, the English language check (other languages get exact matches only), decision records, both embedders, the memory store, the eval CLI (`eval`, `replay`, `inspect`), and the proxy (`serve`) work. Other stores and bindings are not built. The design is in `ARCH.md`.
 
 ## What this is
 
@@ -27,6 +27,7 @@ cargo test -p veracache-guard                # one crate
 cargo test -p veracache-guard <test_name>    # one test
 cargo clippy --all-targets -- -D warnings    # lint (must be clean)
 cargo fmt --check                            # format check (must pass)
+cargo build -p veracache-cli && (cd tests/sdk && npm ci && npm test)   # OpenAI SDK against the proxy
 ```
 
 ## Architecture

@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -10,12 +11,14 @@ use veracache_eval::{
     Correctness, JudgeConfig, Labels, LlmJudge, LoadError, LogRow, Pricing, Report, decision_text,
     golden_log, load_log, load_pairs, replay, replay_text, replayed_json, sweep, thresholds,
 };
+use veracache_proxy::Config;
 
 const USAGE: &str = "\
 usage: veracache eval --input <log.jsonl> [--labels <pairs.jsonl>] [options]
        veracache eval --golden <golden.jsonl> [options]
        veracache replay --input <log.jsonl> [--threshold <t>] [--format table|json]
        veracache inspect --input <log.jsonl> --id <row> [--threshold <t>] [--format table|json]
+       veracache serve [--config <veracache.toml>]
 
 options:
   --judge openai:<model>       ask a model about unlabelled hits
@@ -25,7 +28,10 @@ options:
   --price <prompt,completion>  price per million tokens, to estimate cost saved
   --format <table|json|html>   output format [default: table]
   --threshold <t>              similarity threshold for replay and inspect [default: 0.88]
-  --model-cache <dir>          local embedding model directory [default: .fastembed_cache]";
+  --model-cache <dir>          local embedding model directory [default: .fastembed_cache]
+
+serve reads the config file, then VERACACHE_* environment variables, such as
+VERACACHE_UPSTREAM__BASE_URL for base_url in [upstream].";
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
@@ -288,9 +294,24 @@ async fn run_replay(args: ReplayArgs) -> Result<String, LoadError> {
     })
 }
 
+fn parse_serve(args: &[String]) -> Result<Option<PathBuf>, String> {
+    match args {
+        [] => Ok(None),
+        [flag, path] if flag == "--config" => Ok(Some(path.into())),
+        [flag] if flag == "--config" => Err("--config needs a value".into()),
+        [flag, ..] if flag == "--config" => Err("serve takes only --config".into()),
+        [other, ..] => Err(format!("unknown argument {other}")),
+    }
+}
+
+async fn run_serve(config: Option<PathBuf>) -> Result<String, LoadError> {
+    veracache_proxy::serve(Config::load(config.as_deref())?).await?;
+    Ok("stopped".into())
+}
+
 /// Runs a command on a fresh runtime and prints its output or error.
 fn finish(command: impl std::future::Future<Output = Result<String, LoadError>>) -> ExitCode {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build();
     let result = match runtime {
@@ -321,6 +342,10 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     match command.as_str() {
+        "serve" => match parse_serve(rest) {
+            Ok(config) => finish(run_serve(config)),
+            Err(error) => usage_error(&error),
+        },
         "eval" => match parse_eval(rest) {
             Ok(eval) => finish(run_eval(eval)),
             Err(error) => usage_error(&error),
@@ -400,6 +425,23 @@ mod tests {
             parse("--golden golden.jsonl").unwrap().data,
             Data::Golden("golden.jsonl".into())
         );
+    }
+
+    #[test]
+    fn serve_arguments() {
+        let parse = |args: &str| {
+            let args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
+            parse_serve(&args)
+        };
+        assert_eq!(parse(""), Ok(None));
+        assert_eq!(parse("--config a.toml"), Ok(Some("a.toml".into())));
+        for (args, error) in [
+            ("--config", "--config needs a value"),
+            ("--config a b", "serve takes only --config"),
+            ("--port 80", "unknown argument --port"),
+        ] {
+            assert_eq!(parse(args), Err(error.into()), "{args}");
+        }
     }
 
     #[test]

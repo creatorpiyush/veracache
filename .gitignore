@@ -2,3 +2,4 @@ target/
 .fastembed_cache/
 .DS_Store
 .env
+node_modules/

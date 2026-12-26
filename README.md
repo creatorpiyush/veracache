@@ -2,7 +2,7 @@
 
 **A semantic cache for LLMs where a hit must be proven safe, not just similar.**
 
-> **Status: early development.** The core cache works as a Rust library, but it is not published and **only understands English: prompts in other languages get exact matches only. Do not use it for real answers yet.**
+> **Status: early development.** The cache works as a Rust library and as an OpenAI-compatible proxy, but it is not published and **only understands English: prompts in other languages get exact matches only. Do not use it for real answers yet.**
 
 ## The problem
 
@@ -39,11 +39,11 @@ If veracache cannot show a hit is safe, it treats it as a miss. A miss costs a l
 - **Remote embedding**: any OpenAI-compatible `/embeddings` API.
 - **In-memory store**: TTL, delete by tag or version, and an HNSW index for large namespaces.
 - **Fails open**: if the store or embedder fails, the request is a miss, not an error.
+- **OpenAI-compatible proxy**: `veracache serve` answers repeats of `/v1/chat/completions` and `/v1/completions` from the cache, streaming included, and passes everything else through.
 - **Eval CLI**: `veracache eval` replays your own request log at many thresholds and recommends one for a target false-hit rate, as a table, JSON, or a self-contained HTML page. `veracache replay` and `veracache inspect` show how each request was decided.
 
 ## Planned
 
-- **OpenAI-compatible proxy**: a single binary that supports streaming. Point an existing client at it.
 - **Node and Python packages**, built on the same Rust core.
 - **More storage**: SQLite, Redis, pgvector.
 
@@ -67,6 +67,45 @@ MISS  How do I bake sourdough bread?
 ```
 
 See [paraphrase.rs](crates/veracache/examples/paraphrase.rs) for the API.
+
+### Run the proxy
+
+```sh
+cargo run --release -p veracache-cli -- serve
+```
+
+Then point any OpenAI client at `http://127.0.0.1:8080/v1`, with the API key it already uses:
+
+```python
+client = OpenAI(base_url="http://127.0.0.1:8080/v1")
+```
+
+Every response from a cached endpoint has an `x-veracache` header: `HIT`, `MISS`, or `BYPASS`. A hit also has `x-veracache-score` and `x-veracache-entry-id`. A request is bypassed when a cached answer could be wrong for it: a temperature above 0.3, `n` above 1, a forced tool call, `logprobs`, images, or earlier conversation turns. Two requests share an entry only if they agree on every field that can change the answer, such as `max_tokens` or `seed`.
+
+Requests can carry these headers. None can make matching looser than the config.
+
+| Header | Effect |
+|---|---|
+| `x-veracache-mode` | `semantic` (default), `exact`, or `off` |
+| `x-veracache-threshold` | Raises the similarity threshold |
+| `x-veracache-ttl` | Seconds to keep the response; 0 does not store it |
+| `x-veracache-tags` | Comma-separated tags, for deleting later |
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /veracache/feedback` | Report whether a hit was right: `{"entry_id": "...", "correct": false, "score": 0.93}` |
+| `DELETE /veracache/entries?tag=...` | Delete by `tag`, `version`, or `older_than_secs` |
+| `GET /veracache/stats`, `GET /metrics` | Totals as JSON, or for Prometheus |
+| `GET /healthz` | Liveness |
+
+Settings are in [veracache.example.toml](veracache.example.toml): `veracache serve --config veracache.toml`, with environment variables on top. By default each API key has its own cache, and the proxy listens only on loopback. It refuses to start on any other address without an `admin_token`, which feedback and admin requests then send as `x-veracache-token`. The proxy does not check API keys itself: a hit is served to whoever sends the key that stored it.
+
+With Docker, mount a volume so the embedding model is downloaded once:
+
+```sh
+docker build -t veracache .
+docker run -p 8080:8080 -v veracache:/data -e VERACACHE_ADMIN_TOKEN=change-me veracache
+```
 
 ### Evaluate your own traffic
 
@@ -136,8 +175,8 @@ These are early numbers from an Apple M4 Pro, with synthetic vectors and a fake 
 | 1 | Core cache: exact and semantic lookup, embedders, memory store | Done |
 | 2 | Guard pipeline and golden test suite | Done |
 | 3 | Eval CLI | Done |
-| 4 | OpenAI-compatible proxy | Next |
-| 5 | SQLite, Redis, and pgvector backends | Planned |
+| 4 | OpenAI-compatible proxy | Done |
+| 5 | SQLite, Redis, and pgvector backends | Next |
 | 6 | Node and Python packages | Planned |
 | 7 | Adaptive per-entry thresholds | Planned |
 | 8 | v0.1 launch | Planned |
