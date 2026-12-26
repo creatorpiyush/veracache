@@ -11,6 +11,13 @@
 {"hash":"92ec80376e1f6214502d324722d830fab1c713112c6d0ef63388af00619135d3","id":"number-hit-11","score":0.9874}
 {"hash":"1ffef7d9362d1bb6dd6bed0408ad761d6c52d8b7638183e17e1e890423f76922","id":"number-hit-12","score":0.990357}
 {"hash":"be8017704dfa2789c8aebdbd1796cc129eb5f198859cbdbee6edd585573a7ee9","id":"number-hit-13","score":0.96766}
+{"hash":"514438dd6d7b76849806337c2d8b8aeb1af368b006f7a93d85f8dd52b3f32d2b","id":"number-hit-14","score":0.997813}
+{"hash":"ee0ce4212bede3db348311af32028c26eb0d6c8f637b108b1dd86bd2790050d7","id":"number-hit-15","score":0.984067}
+{"hash":"5dcc7e01ee4c5a3366dfb23e285c4547350862c9bc9c942450a166a2e973424b","id":"number-hit-16","score":0.943055}
+{"hash":"a82575d81dbc2ede12690c94a712ec37f4babbf41c2fa2f3fe2974516411f910","id":"number-hit-17","score":1.0}
+{"hash":"93bddaec2c31e22d0ba9d824c55814292fcae9dfc50e7f3c6a3056d75c8febeb","id":"number-hit-18","score":0.955064}
+{"hash":"db92eee570ca4d6b29d04b01d13f2937cddd66963e937822aa4ddd6f3531ea35","id":"number-hit-19","score":0.997277}
+{"hash":"80f9eab23e7dd990afd398fcdb84ef711ccba62afdc8d2bff90d11cc8a1ee282","id":"number-hit-20","score":0.989909}
 {"hash":"cbc7a48515313b802247a251acd1f7b70ff5c43ddd97f3a39dba43ebc840815d","id":"number-miss-01","score":0.937861}
 {"hash":"83187f17ba487e953b1fbf43af31cbb37b7780d6c96f2bd46420bf902e6fe815","id":"number-miss-02","score":0.951015}
 {"hash":"d662ba5f2d1fc31d4c8e1940b211ee0811963bcc19bfc8c9ca47495b71327ca7","id":"number-miss-03","score":0.845924}
@@ -24,6 +31,13 @@
 {"hash":"ece9aec2a265d4ee731840e199b77141921630e4dbd05264d4bb3887d4f06de4","id":"number-miss-11","score":0.89215}
 {"hash":"439e2c3e8b146be6d0e4c34d3b84f5200f78146dc9a6e1b9889cd8f259760fdc","id":"number-miss-12","score":0.941251}
 {"hash":"1d78c71b0fec0dc60a6af7087c51676d308235bdd375e11a45df21e600f138f3","id":"number-miss-13","score":0.744516}
+{"hash":"d30ed97f3f25b086c656e2ba103befc9f6450208497f50d4d3fe27af2ae8f616","id":"number-miss-14","score":1.0}
+{"hash":"b46592a422d421bf8db82999f696ab6b24589087c8f53dfd6e727324c7e03c7f","id":"number-miss-15","score":0.882308}
+{"hash":"5a421e317d483e1e820c6b2da21ac2af506c6e345fe286ad9844a9d72cfb6dfa","id":"number-miss-16","score":0.669997}
+{"hash":"870925f23b9e05e0e5fae902ec059b059019952722ce4ce4196cb1d6e48e7ca8","id":"number-miss-17","score":0.961691}
+{"hash":"576ce3c8c40d9e103339f8d161d50aff31b89a1362c0b11366c876a9c5494e61","id":"number-miss-18","score":0.997047}
+{"hash":"15b0c8f87dd3e7d90847259a9e54e4fbbd57d9258381446c5c7fa27f311af6c0","id":"number-miss-19","score":1.0}
+{"hash":"fad08c8c0cb22dee4eb9c7f384ea5fd6f0ef6403481bfd8c581636a87cafd95f","id":"number-miss-20","score":0.897569}
 {"hash":"9a384e1677ec700a59fd2ad19b1de6c2c28608611fd903fa2d89577392201c7d","id":"date-hit-01","score":0.972839}
 {"hash":"a69bb4168c99dc99d8f75ab7b195d24dc10583577fe40e073ad1b7e6d42d7243","id":"date-hit-02","score":0.928326}
 {"hash":"5569cf6cdd4a59ffb4eb154a3b0a899e6b71fe3c1f541f8dfa9ae39dc11e3150","id":"date-hit-03","score":0.960627}
@@ -119,6 +133,7 @@
 {"hash":"832e384fd075c38de212dfd42b5087d083f771dd07015856da1d41eeb977b145","id":"entity-hit-11","score":0.936307}
 {"hash":"4e3251355b120aa426a5806e2098529ce2e216935d7e7080d4a9906f99dac1a7","id":"entity-hit-12","score":0.974517}
 {"hash":"02e4975c001884e2a38bcaffe7487adeff212b3d670d2ce0e793a4a898c31cc5","id":"entity-hit-13","score":0.96856}
+{"hash":"99859866feb59b5de0f86e08350cfb60c3e4ad01dd5ca8a301a86e91375888e2","id":"entity-hit-14","score":1.0}
 {"hash":"36f93297466ae7f6ceddefdee2526d072c7712f3cf96dd53b7ebf9aff49aec68","id":"entity-miss-01","score":0.794642}
 {"hash":"83aa3ca2f048bcf6dc8c9be95e8cf85e20e2c52ed826f4b22c670e5c5cff0043","id":"entity-miss-02","score":0.816036}
 {"hash":"a9c9872903ddca8649c1f8aedb33d88d893936fe0dab964505518d3c51047ec8","id":"entity-miss-03","score":0.752963}
@@ -132,6 +147,7 @@
 {"hash":"f1a36d4502d8d678ab3eada5122c47119dc3d2f7c46ddc141cb8fa658e6f5fa3","id":"entity-miss-11","score":0.77841}
 {"hash":"f66474b11a2bbd0efb0cc1297716f0c2e79b541cd738887e850b56ba3d13fa29","id":"entity-miss-12","score":0.7989}
 {"hash":"1c5ec3a6f817ae025aef997031580c39876b363dcef4ea35644265bb7af4d8c3","id":"entity-miss-13","score":0.783548}
+{"hash":"ec6b8470b908ddbec0a1405a0f5f3332fb6b9fbd540973063d8c2c136f875528","id":"entity-miss-14","score":0.796102}
 {"hash":"3c59a33bf52a2e180895e02a1507fcf8d252c6ff4b7f6c3d0372d2dd3b7bc752","id":"quote-hit-01","score":0.978413}
 {"hash":"32273b3432c56c33b0075a9e5af987cff11f8e44c86cee5407a1c4075f5a2a60","id":"quote-hit-02","score":0.9457}
 {"hash":"83283960200e3231418f17385e30016de7a86193ec16821295e8a1f3a9e24285","id":"quote-hit-03","score":0.98654}

@@ -2,8 +2,10 @@ use serde_json::Value;
 
 use crate::Namespace;
 
-/// Version of the namespace encoding. Bump it when the encoding changes.
-pub const NAMESPACE_FORMAT_VERSION: u32 = 1;
+/// Version of the namespace encoding. Bump it when the encoding or the exact key
+/// changes, so entries stored before that are never found. Version 1 gave "5²"
+/// and "52" the same key.
+pub const NAMESPACE_FORMAT_VERSION: u32 = 2;
 
 /// The fields that isolate one namespace from another.
 #[derive(Debug, Clone, Copy)]
@@ -118,7 +120,7 @@ mod tests {
         let namespace = parts(&tools, &Value::Null).build();
         assert_eq!(
             blake3::Hash::from(namespace.0).to_hex().as_str(),
-            "9f49a483e63c196772f24d6eff77f326a09f4e80bd6df26c10469732ca86e2b0"
+            "50cd32923864fffae3356c4fba638bf5651ff66275f69fd95a835a96ee9146a9"
         );
     }
 

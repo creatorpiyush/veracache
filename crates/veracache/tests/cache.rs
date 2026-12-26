@@ -204,6 +204,80 @@ async fn no_hit_crosses_a_namespace() {
     assert_eq!(cache.get(&request("a", &with_system)).await, None);
 }
 
+/// Gives every prompt the same vector, so only keys and guards can tell two
+/// prompts apart.
+struct SameVector;
+
+#[async_trait]
+impl Embedder for SameVector {
+    fn id(&self) -> &str {
+        "same"
+    }
+
+    fn dim(&self) -> usize {
+        2
+    }
+
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        Ok(vec![vec![1.0, 0.0]; texts.len()])
+    }
+}
+
+#[tokio::test]
+async fn a_power_never_gets_the_answer_of_other_digits() {
+    for (stored, asked) in [
+        ("what is 5² equal to?", "what is 52 equal to?"),
+        ("what is 52 equal to?", "what is 5² equal to?"),
+        (
+            "what is the derivative of x²?",
+            "what is the derivative of x³?",
+        ),
+    ] {
+        let cache = memory_cache(Arc::new(SameVector), CacheConfig::default());
+        set(&cache, &request("a", &user(stored)), b"answer").await;
+        assert!(cache.get(&request("a", &user(stored))).await.is_some());
+        let hit = cache.get(&request("a", &user(asked))).await;
+        assert_eq!(hit, None, "{asked} got the answer to {stored}");
+    }
+}
+
+/// Knows one word. Like a real model, it cannot tell unknown words apart.
+struct KnowsAspirin;
+
+#[async_trait]
+impl Embedder for KnowsAspirin {
+    fn id(&self) -> &str {
+        "aspirin"
+    }
+
+    fn dim(&self) -> usize {
+        2
+    }
+
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let vector = |text: &String| match text.contains("aspirin") {
+            true => vec![1.0, 0.0],
+            false => vec![0.0, 1.0],
+        };
+        Ok(texts.iter().map(vector).collect())
+    }
+}
+
+#[tokio::test]
+async fn words_in_wide_or_bold_letters_are_not_all_the_same() {
+    for (stored, asked) in [
+        ("is ａｓｐｉｒｉｎ safe?", "is ｍｏｒｐｈｉｎｅ safe?"),
+        ("is 𝗮𝘀𝗽𝗶𝗿𝗶𝗻 safe?", "is 𝗺𝗼𝗿𝗽𝗵𝗶𝗻𝗲 safe?"),
+    ] {
+        let cache = memory_cache(Arc::new(KnowsAspirin), CacheConfig::default());
+        set(&cache, &request("a", &user(stored)), b"answer").await;
+        let hit = cache.get(&request("a", &user(asked))).await;
+        assert_eq!(hit, None, "{asked} got the answer to {stored}");
+        let plain = cache.get(&request("a", &user("is aspirin safe?"))).await;
+        assert!(plain.is_some(), "{stored} is a plain question");
+    }
+}
+
 #[tokio::test]
 async fn follow_up_is_not_cached_by_default() {
     let cache = memory_cache(FakeEmbedder::new(), CacheConfig::default());

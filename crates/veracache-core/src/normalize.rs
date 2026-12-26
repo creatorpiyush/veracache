@@ -1,14 +1,27 @@
 use unicode_normalization::UnicodeNormalization;
 
-/// Applies Unicode NFKC and collapses whitespace. Case is preserved, because an
-/// exact hit skips guards and "Turkey" must not collide with "turkey".
+/// Applies Unicode NFC and collapses whitespace. An exact hit skips guards, so
+/// whatever may change the meaning is preserved: "Turkey" is not "turkey", and
+/// "5²" is not "52".
 ///
 /// ```
 /// assert_eq!(veracache_core::normalize("  Hello\n\tworld "), "Hello world");
 /// ```
 pub fn normalize(text: &str) -> String {
-    let nfkc: String = text.nfkc().collect();
-    nfkc.split_whitespace().collect::<Vec<_>>().join(" ")
+    let composed: String = text.nfc().collect();
+    composed.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Turns variants of a character, such as `ﬁ` and `Ｑ`, into the plain one with
+/// Unicode NFKC. Everything that reads a prompt needs this, because analyzers and
+/// embedding models only know plain text. It also turns `5²` into `52`, so the
+/// result must never identify a prompt.
+///
+/// ```
+/// assert_eq!(veracache_core::fold_variants("ﬁle Ｑ"), "file Q");
+/// ```
+pub fn fold_variants(text: &str) -> String {
+    text.nfkc().collect()
 }
 
 /// Hashes a normalized prompt into its exact-match key.
@@ -31,8 +44,17 @@ mod tests {
     }
 
     #[test]
-    fn applies_nfkc() {
-        assert_eq!(normalize("ﬁle\u{00A0}Ｑ３"), "file Q3");
+    fn unifies_spellings_of_the_same_character() {
+        assert_eq!(normalize("cafe\u{0301}"), normalize("caf\u{00E9}"));
+        assert_eq!(normalize("a\u{00A0}b"), "a b");
+    }
+
+    // An exact hit skips guards, so these must not share a key.
+    #[test]
+    fn keeps_characters_that_only_look_alike_apart() {
+        for (a, b) in [("5²", "52"), ("1½", "11⁄2"), ("2ⁿ", "2n"), ("①②", "12")] {
+            assert_ne!(normalize(a), normalize(b), "{a}");
+        }
     }
 
     proptest! {

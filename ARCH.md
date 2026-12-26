@@ -124,7 +124,7 @@ for each candidate, best score first:
 none survive ─────────────────────────────────────► MISS
 ```
 
-Only the exact path skips guards, because the text is identical after normalization. That is why exact hashing preserves case: "Turkey" and "turkey" must not collide.
+Only the exact path skips guards, because the text is identical after normalization. That is why exact hashing preserves case, and uses Unicode NFC: "Turkey" and "turkey" must not collide, and neither must "5²" and "52". Whatever reads a prompt needs the opposite: the embedder and the analyzer get variants such as `ﬁ` and wide letters folded into plain ones (NFKC), because a model takes every wide word for the same unknown word. The analyzer also compares words with characters like `²` or `ˣ` as written, because their plain form means something else.
 
 Guards run in full on the survivors so the trace can report every reject reason. They are synchronous and cheap, since features are precomputed.
 

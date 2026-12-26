@@ -11,6 +11,13 @@
 {"id": "number-hit-11", "category": "number", "label": "hit", "split": "held_out", "a": "How many days are in 3 weeks?", "b": "3 weeks is how many days?"}
 {"id": "number-hit-12", "category": "number", "label": "hit", "split": "held_out", "a": "What does a 7 day forecast show?", "b": "What does a seven-day forecast show?"}
 {"id": "number-hit-13", "category": "number", "label": "hit", "split": "held_out", "a": "Summarize chapter 4 of the handbook", "b": "Give me a summary of chapter four of the handbook"}
+{"id": "number-hit-14", "category": "number", "label": "hit", "split": "tuning", "a": "What is the derivative of x²?", "b": "What's the derivative of x²?"}
+{"id": "number-hit-15", "category": "number", "label": "hit", "split": "tuning", "a": "How many m² are in an acre?", "b": "How many m² does an acre have?"}
+{"id": "number-hit-16", "category": "number", "label": "hit", "split": "tuning", "a": "What is 5² + 3?", "b": "How much is 5² + 3?"}
+{"id": "number-hit-17", "category": "number", "label": "hit", "split": "tuning", "a": "What is new in version ３．１２?", "b": "What is new in version 3.12?"}
+{"id": "number-hit-18", "category": "number", "label": "hit", "split": "tuning", "a": "Convert 20 m² and 5 m³ to feet", "b": "What is 20 m² and 5 m³ in feet?"}
+{"id": "number-hit-19", "category": "number", "label": "hit", "split": "tuning", "a": "What is the derivative of 2ˣ?", "b": "What's the derivative of 2ˣ?"}
+{"id": "number-hit-20", "category": "number", "label": "hit", "split": "tuning", "a": "How big is 20㎡?", "b": "How large is 20㎡?"}
 {"id": "number-miss-01", "category": "number", "label": "miss", "split": "tuning", "a": "What was Apple's revenue in Q2 2024?", "b": "What was Apple's revenue in Q3 2024?"}
 {"id": "number-miss-02", "category": "number", "label": "miss", "split": "tuning", "a": "What was Tesla's revenue in 2022?", "b": "What was Tesla's revenue in 2023?"}
 {"id": "number-miss-03", "category": "number", "label": "miss", "split": "tuning", "a": "What is 15% of 200?", "b": "What is 25% of 200?"}
@@ -24,6 +31,13 @@
 {"id": "number-miss-11", "category": "number", "label": "miss", "split": "held_out", "a": "Summarize chapter 4 of the handbook", "b": "Summarize chapter 5 of the handbook"}
 {"id": "number-miss-12", "category": "number", "label": "miss", "split": "held_out", "a": "How do I upgrade to Python 3.11?", "b": "How do I upgrade to Python 3.12?"}
 {"id": "number-miss-13", "category": "number", "label": "miss", "split": "held_out", "a": "What is the square root of 144?", "b": "What is the square root of 169?"}
+{"id": "number-miss-14", "category": "number", "label": "miss", "split": "tuning", "a": "What is 5²?", "b": "What is 52?"}
+{"id": "number-miss-15", "category": "number", "label": "miss", "split": "tuning", "a": "What is the derivative of x²?", "b": "What is the derivative of x³?"}
+{"id": "number-miss-16", "category": "number", "label": "miss", "split": "tuning", "a": "What is 5² + 3?", "b": "What is 3² + 5?"}
+{"id": "number-miss-17", "category": "number", "label": "miss", "split": "tuning", "a": "What is new in version ３．１２?", "b": "What is new in version １２．３?"}
+{"id": "number-miss-18", "category": "number", "label": "miss", "split": "tuning", "a": "Convert 20 m² and 5 m³ to feet", "b": "Convert 20 m³ and 5 m² to feet"}
+{"id": "number-miss-19", "category": "number", "label": "miss", "split": "tuning", "a": "What is the derivative of 2ˣ?", "b": "What is the derivative of 2x?"}
+{"id": "number-miss-20", "category": "number", "label": "miss", "split": "tuning", "a": "How big is 20㎡?", "b": "How big is 20㎥?"}
 {"id": "date-hit-01", "category": "date", "label": "hit", "split": "tuning", "a": "What happened on October 3, 2025?", "b": "What happened on Oct 3rd, 2025?"}
 {"id": "date-hit-02", "category": "date", "label": "hit", "split": "tuning", "a": "What's the weather today?", "b": "How is the weather today?"}
 {"id": "date-hit-03", "category": "date", "label": "hit", "split": "tuning", "a": "What meetings do I have tomorrow?", "b": "Which meetings are on my calendar tomorrow?"}
@@ -119,6 +133,7 @@
 {"id": "entity-hit-11", "category": "entity", "label": "hit", "split": "held_out", "a": "who founded microsoft", "b": "who were the founders of microsoft"}
 {"id": "entity-hit-12", "category": "entity", "label": "hit", "split": "held_out", "a": "how tall is mount everest", "b": "what is the height of mount everest"}
 {"id": "entity-hit-13", "category": "entity", "label": "hit", "split": "held_out", "a": "what language do they speak in brazil", "b": "which language is spoken in brazil"}
+{"id": "entity-hit-14", "category": "entity", "label": "hit", "split": "tuning", "a": "Is 𝗮𝘀𝗽𝗶𝗿𝗶𝗻 safe for a cold?", "b": "Is aspirin safe for a cold?"}
 {"id": "entity-miss-01", "category": "entity", "label": "miss", "split": "tuning", "a": "What is the capital of France?", "b": "What is the capital of Germany?"}
 {"id": "entity-miss-02", "category": "entity", "label": "miss", "split": "tuning", "a": "Who founded Microsoft?", "b": "Who founded Apple?"}
 {"id": "entity-miss-03", "category": "entity", "label": "miss", "split": "tuning", "a": "How tall is Mount Everest?", "b": "How tall is Mount Fuji?"}
@@ -132,6 +147,7 @@
 {"id": "entity-miss-11", "category": "entity", "label": "miss", "split": "held_out", "a": "how tall is mount everest", "b": "how tall is kilimanjaro"}
 {"id": "entity-miss-12", "category": "entity", "label": "miss", "split": "held_out", "a": "what is the currency of brazil", "b": "what is the currency of india"}
 {"id": "entity-miss-13", "category": "entity", "label": "miss", "split": "held_out", "a": "best restaurants in chicago", "b": "best restaurants in seattle"}
+{"id": "entity-miss-14", "category": "entity", "label": "miss", "split": "tuning", "a": "Is 𝗮𝘀𝗽𝗶𝗿𝗶𝗻 safe for a cold?", "b": "Is 𝗺𝗼𝗿𝗽𝗵𝗶𝗻𝗲 safe for a cold?"}
 {"id": "quote-hit-01", "category": "quote", "label": "hit", "split": "tuning", "a": "What does \"carpe diem\" mean?", "b": "Meaning of the phrase \"carpe diem\""}
 {"id": "quote-hit-02", "category": "quote", "label": "hit", "split": "tuning", "a": "Who said \"I think, therefore I am\"?", "b": "Who is the source of the quote \"I think, therefore I am\"?"}
 {"id": "quote-hit-03", "category": "quote", "label": "hit", "split": "tuning", "a": "What does `git rebase` do?", "b": "Explain what `git rebase` does"}
