@@ -34,6 +34,7 @@ Generated from the commit messages by [git-cliff](https://git-cliff.org).
 - proxy: Never treat a cookie alone as a caller's identity
 - proxy: Stop one crafted request from crashing the process
 - guard: Reject to and from the same place
+- Never mix up 5² and 52, or x² and x³
 
 ### Faster
 
