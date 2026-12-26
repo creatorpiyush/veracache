@@ -495,10 +495,62 @@ async fn tenants_never_share_entries() {
     assert_eq!(result(placeholder("real-2")).await, "MISS");
     assert_eq!(result(placeholder("real-1")).await, "HIT");
 
+    // One key can act for several organizations and projects.
+    let project = |name: &str| proxy.ask(FRANCE).header("openai-project", name);
+    assert_eq!(result(project("one")).await, "MISS");
+    assert_eq!(result(project("two")).await, "MISS");
+    assert_eq!(result(project("one")).await, "HIT");
+    assert_eq!(
+        result(proxy.ask(FRANCE).header("cookie", "user=1")).await,
+        "MISS"
+    );
+
+    let only_project = proxy
+        .client
+        .post(format!("{}/v1/chat/completions", proxy.base));
+    let only_project = only_project.header("openai-project", "one");
+    let only_project = only_project.json(&chat(FRANCE, json!({})));
+    assert_eq!(
+        result(only_project).await,
+        "BYPASS",
+        "a project is not a credential"
+    );
+
     for blank in ["", "Bearer", "Bearer "] {
         let outcome = result(as_other("authorization", blank)).await;
         assert_eq!(outcome, "BYPASS", "{blank:?} identifies nobody");
     }
+}
+
+#[tokio::test]
+async fn configured_headers_also_separate_callers() {
+    let proxy = Harness::with(|c| c.tenant.extra_headers = vec!["X-Corp-User".into()]).await;
+    let ask = |user: &str| proxy.ask(FRANCE).header("x-corp-user", user);
+    assert_eq!(result(ask("ann")).await, "MISS");
+    assert_eq!(result(ask("ben")).await, "MISS");
+    assert_eq!(result(ask("ann")).await, "HIT");
+}
+
+#[tokio::test]
+async fn a_different_query_string_is_a_different_request() {
+    let proxy = Harness::new().await;
+    let ask = |query: &str| {
+        let path = format!("/v1/chat/completions{query}");
+        proxy.post(&path, &chat(FRANCE, json!({})))
+    };
+    assert_eq!(result(ask("?api-version=1")).await, "MISS");
+    assert_eq!(result(ask("?api-version=2")).await, "MISS");
+    assert_eq!(result(ask("")).await, "MISS");
+    assert_eq!(result(ask("?api-version=1")).await, "HIT");
+}
+
+#[tokio::test]
+async fn a_request_cannot_outlive_the_configured_ttl() {
+    let proxy = Harness::with(|config| config.policy.ttl_secs = 1).await;
+    send(proxy.ask(FRANCE).header("x-veracache-ttl", u64::MAX)).await;
+    assert_eq!(result(proxy.ask(FRANCE)).await, "HIT");
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    assert_eq!(result(proxy.ask(FRANCE)).await, "MISS");
 }
 
 #[tokio::test]

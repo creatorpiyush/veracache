@@ -88,7 +88,7 @@ Requests can carry these headers. None can make matching looser than the config.
 |---|---|
 | `x-veracache-mode` | `semantic` (default), `exact`, or `off` |
 | `x-veracache-threshold` | Raises the similarity threshold |
-| `x-veracache-ttl` | Seconds to keep the response; 0 does not store it |
+| `x-veracache-ttl` | Seconds to keep the response, up to the configured limit; 0 does not store it |
 | `x-veracache-tags` | Comma-separated tags, for deleting later |
 
 | Endpoint | Purpose |
@@ -98,7 +98,7 @@ Requests can carry these headers. None can make matching looser than the config.
 | `GET /veracache/stats`, `GET /metrics` | Totals as JSON, or for Prometheus |
 | `GET /healthz` | Liveness |
 
-Settings are in [veracache.example.toml](veracache.example.toml): `veracache serve --config veracache.toml`, with environment variables on top. By default each API key has its own cache, and the proxy listens only on loopback. It refuses to start on any other address without an `admin_token`, which feedback and admin requests then send as `x-veracache-token`. The proxy does not check API keys itself: a hit is served to whoever sends the key that stored it.
+Settings are in [veracache.example.toml](veracache.example.toml): `veracache serve --config veracache.toml`, with environment variables on top. By default each API key has its own cache, and so does each organization, project, and cookie used with it. If your upstream identifies callers by a custom header, name it in `tenant.extra_headers`, or callers who share a placeholder key will share a cache. Also, the proxy listens only on loopback. It refuses to start on any other address without an `admin_token`, which feedback and admin requests then send as `x-veracache-token`. The proxy does not check API keys itself: a hit is served to whoever sends the key that stored it.
 
 With Docker, mount a volume so the embedding model is downloaded once:
 

@@ -15,12 +15,13 @@ idle_timeout_secs = 600
 mode = "shared"                     # shared: callers are kept apart. single: one cache for everyone
 source = "api_key"                  # api_key: a hash of the caller's key. header: x-veracache-tenant
 trusted_gateway = false             # must be true to use source = "header"
+extra_headers = []                  # other headers that tell callers apart, such as a custom auth header
 
 [policy]
 max_temperature = 0.3               # requests above this are never cached
 cache_tool_calls = false
 max_entry_bytes = 1048576           # larger responses are delivered, not stored
-ttl_secs = 86400
+ttl_secs = 86400                    # longest an entry may live; a request can ask for less
 version = ""                        # change it to start an empty cache
 lookup_timeout_ms = 2000            # a slower lookup counts as a miss
 
