@@ -16,6 +16,8 @@ pub enum Error {
     Rerank(String),
     /// The cache settings are invalid.
     Config(String),
+    /// A request to the cache is malformed.
+    Request(String),
 }
 
 impl fmt::Display for Error {
@@ -26,6 +28,7 @@ impl fmt::Display for Error {
             Self::Analyze(detail) => write!(f, "analyzer error: {detail}"),
             Self::Rerank(detail) => write!(f, "reranker error: {detail}"),
             Self::Config(detail) => write!(f, "invalid settings: {detail}"),
+            Self::Request(detail) => write!(f, "invalid request: {detail}"),
         }
     }
 }
@@ -44,6 +47,7 @@ mod tests {
             (Error::Analyze("x".into()), "analyzer error: x"),
             (Error::Rerank("x".into()), "reranker error: x"),
             (Error::Config("x".into()), "invalid settings: x"),
+            (Error::Request("x".into()), "invalid request: x"),
         ];
         for (error, expected) in cases {
             assert_eq!(error.to_string(), expected);

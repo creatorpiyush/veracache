@@ -1,0 +1,88 @@
+# Builds and tests the Node and Python packages on every target. The release
+# workflow calls this and publishes what it built.
+name: Bindings
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/bindings.yml
+      - Cargo.lock
+      - crates/veracache/src/json.rs
+      - crates/veracache-node/**
+      - crates/veracache-py/**
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+          # ONNX Runtime has no binaries for this one, so it has no local embedder.
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            flags: --no-default-features
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Node package
+        working-directory: crates/veracache-node
+        run: npm ci && npm run build -- ${{ matrix.flags }} && npm test
+      - name: Python wheel
+        run: |
+          uvx --from 'maturin>=1.9.4,<2' maturin build --release --out dist ${{ matrix.flags }} \
+            --manifest-path crates/veracache-py/Cargo.toml
+          uv run --isolated --no-project --python 3.12 --with dist/*.whl --with pytest \
+            pytest crates/veracache-py/tests
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: bindings-${{ matrix.target }}
+          path: |
+            crates/veracache-node/*.node
+            crates/veracache-node/native.js
+            dist/*.whl
+          if-no-files-found: error
+
+  # Alpine has no ONNX Runtime binaries either.
+  musl:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: docker run --rm -v "$PWD:/src" -w /src docker.io/library/rust:1-alpine sh scripts/build-bindings-musl.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: bindings-${{ matrix.target }}
+          path: |
+            crates/veracache-node/*.node
+            dist/*.whl
+          if-no-files-found: error

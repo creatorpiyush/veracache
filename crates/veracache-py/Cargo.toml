@@ -1,0 +1,29 @@
+[package]
+name = "veracache-py"
+description = "Python bindings for veracache"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+# Published on PyPI instead.
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+default = ["local"]
+local = ["veracache/local"]
+
+[dependencies]
+pyo3.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+veracache = { workspace = true, features = ["pgvector", "redis", "sqlite"] }
+
+[build-dependencies]
+pyo3-build-config.workspace = true

@@ -8,7 +8,7 @@ use std::fmt;
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
-use veracache::{ChatMessage, ResponseMeta};
+use veracache::{ChatMessage, ResponseMeta, chat_messages};
 
 use crate::Policy;
 
@@ -137,62 +137,6 @@ pub fn parse(endpoint: Endpoint, body: &[u8], policy: &Policy) -> Result<Parsed,
 
 fn set<'a>(fields: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
     fields.get(name).filter(|value| !value.is_null())
-}
-
-/// Converts messages, and returns any extra fields of the final prompt.
-///
-/// Earlier messages are only hashed, so one that is more than a role and text
-/// is hashed as its whole JSON.
-fn chat_messages(
-    messages: Vec<Value>,
-) -> Result<(Vec<ChatMessage>, Map<String, Value>), &'static str> {
-    let is_system =
-        |message: &Value| matches!(message["role"].as_str(), Some("system" | "developer"));
-    let prompt = messages.iter().rposition(|message| !is_system(message));
-    let mut prompt_extras = Map::new();
-    let mut converted = Vec::with_capacity(messages.len());
-    for (index, message) in messages.into_iter().enumerate() {
-        let Value::Object(fields) = &message else {
-            return Err("a message is not an object");
-        };
-        let role = message["role"].as_str().ok_or("a message has no role")?;
-        let text = plain_text(&message["content"]);
-        let extras = fields
-            .iter()
-            .filter(|(key, value)| !matches!(key.as_str(), "role" | "content") && !value.is_null());
-        let content = if Some(index) == prompt {
-            prompt_extras = extras.map(|(k, v)| (k.clone(), v.clone())).collect();
-            text.ok_or("the prompt is not plain text")?
-        } else {
-            match text {
-                Some(text) if extras.count() == 0 => text,
-                _ => message.to_string(),
-            }
-        };
-        converted.push(ChatMessage {
-            role: role.to_owned(),
-            content,
-        });
-    }
-    Ok((converted, prompt_extras))
-}
-
-/// The text of a message's content, or `None` if it has anything but text.
-fn plain_text(content: &Value) -> Option<String> {
-    match content {
-        Value::String(text) => Some(text.clone()),
-        Value::Array(parts) => {
-            let texts: Option<Vec<&str>> = parts
-                .iter()
-                .map(|part| match part["type"].as_str() {
-                    Some("text") => part["text"].as_str(),
-                    _ => None,
-                })
-                .collect();
-            texts.map(|texts| texts.join("\n"))
-        }
-        _ => None,
-    }
 }
 
 /// Metadata for a response that may be stored, or `None` if it must not be.

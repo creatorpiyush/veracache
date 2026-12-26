@@ -1,0 +1,28 @@
+[package]
+name = "veracache-node"
+description = "Node bindings for veracache"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+# Published on npm instead.
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+default = ["local"]
+local = ["veracache/local"]
+
+[dependencies]
+napi.workspace = true
+napi-derive.workspace = true
+veracache = { workspace = true, features = ["pgvector", "redis", "sqlite"] }
+
+[build-dependencies]
+napi-build.workspace = true

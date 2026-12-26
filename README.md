@@ -2,7 +2,7 @@
 
 **A semantic cache for LLMs where a hit must be proven safe, not just similar.**
 
-> **Status: early development.** The cache works as a Rust library and as an OpenAI-compatible proxy, but it is not published and **only understands English: prompts in other languages get exact matches only. Do not use it for real answers yet.**
+> **Status: early development.** The cache works as a Rust, Node, or Python library and as an OpenAI-compatible proxy, but it is not published and **only understands English: prompts in other languages get exact matches only. Do not use it for real answers yet.**
 
 ## The problem
 
@@ -43,9 +43,7 @@ If veracache cannot show a hit is safe, it treats it as a miss. A miss costs a l
 - **OpenAI-compatible proxy**: `veracache serve` answers repeats of `/v1/chat/completions` and `/v1/completions` from the cache, streaming included, and passes everything else through.
 - **Eval CLI**: `veracache eval` replays your own request log at many thresholds and recommends one for a target false-hit rate, as a table, JSON, or a self-contained HTML page. `veracache replay` and `veracache inspect` show how each request was decided.
 
-## Planned
-
-- **Node and Python packages**, built on the same Rust core.
+- **Node and Python packages** on the same Rust core, with middleware for the Vercel AI SDK. Not on npm or PyPI yet.
 
 ## Try it
 
@@ -107,6 +105,34 @@ docker build -t veracache .
 docker run -p 8080:8080 -v veracache:/data -e VERACACHE_ADMIN_TOKEN=change-me veracache
 ```
 
+### Use it from Node or Python
+
+Build a package from the repository, with Rust installed:
+
+```sh
+cd crates/veracache-node && npm install && npm run build    # then npm install <this folder> in your project
+uvx maturin build --release -m crates/veracache-py/Cargo.toml --out dist    # then pip install dist/*.whl
+```
+
+```js
+import { SemanticCache } from "veracache";
+const cache = await SemanticCache.create();
+const request = { tenant: userId, model, prompt: question };
+const hit = await cache.get(request);
+if (!hit) await cache.set(request, await askLlm(question));
+```
+
+```python
+from veracache import SemanticCache
+cache = await SemanticCache.create()
+request = {"tenant": user_id, "model": model, "prompt": question}
+hit = await cache.get(request)
+if hit is None:
+    await cache.set(request, await ask_llm(question))
+```
+
+Settings have the same names as those under `[cache]` in the proxy's config. The [Node](crates/veracache-node/README.md) and [Python](crates/veracache-py/README.md) guides have more, including the AI SDK middleware.
+
 ### Choose a store
 
 | `cache.store.kind` | Survives a restart | Shared by several proxies | Vector search |
@@ -150,7 +176,7 @@ Each would-be hit is judged by your labels first (`{"a": "r1", "b": "r7", "label
 | Linux x64 and arm64 (musl) | No | Yes |
 | macOS x64 | No | Yes |
 
-ONNX Runtime has no prebuilt binaries for the last two rows. Build those targets with `--no-default-features` and use the remote embedder. That build is expected to work, but the full library has not been tested on them yet.
+ONNX Runtime has no prebuilt binaries for the last two rows. Build those targets with `--no-default-features` and use the remote embedder.
 
 ## Results
 
@@ -194,8 +220,8 @@ These are early numbers from an Apple M4 Pro, with synthetic vectors and a fake 
 | 3 | Eval CLI | Done |
 | 4 | OpenAI-compatible proxy | Done |
 | 5 | SQLite, Redis, and pgvector backends | Done |
-| 6 | Node and Python packages | Next |
-| 7 | Adaptive per-entry thresholds | Planned |
+| 6 | Node and Python packages | Done |
+| 7 | Adaptive per-entry thresholds | Next |
 | 8 | v0.1 launch | Planned |
 
 ## Documentation

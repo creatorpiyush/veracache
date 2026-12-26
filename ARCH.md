@@ -1,6 +1,6 @@
 # Architecture: veracache
 
-Status: partly built. The lookup pipeline with guards, the English language check, decision records, both embedders, all four stores, the proxy, and all CLI commands exist. Everything else here is design.
+Status: partly built. The lookup pipeline with guards, the English language check, decision records, both embedders, all four stores, the proxy, all CLI commands, and the Node and Python packages exist. Everything else here is design.
 
 ## 1. Overview
 
@@ -199,7 +199,23 @@ client ──► axum handler ──► parse ──► Cache::lookup
 - **Lookup deadline**: a lookup slower than `lookup_timeout_ms` is a miss, so a slow store or embedder cannot stall a request.
 - **Startup validation** rejects unsafe configs instead of warning: multi-tenant mode with no tenant source, or admin endpoints off loopback with no token.
 
-## 10. Eval
+## 10. Bindings
+
+```
+index.js / veracache/__init__.py      objects in, objects out, async
+        │  JSON text
+NativeCache (napi-rs / PyO3)          about one line per method
+        │
+veracache::JsonCache                  parses, validates, calls Cache
+```
+
+Requests, hits, and settings cross the language boundary as JSON text. The parsing lives once, in the facade, where Rust tests cover it, and the settings are the same type the proxy reads. A malformed request raises an error. A cache failure does not: it is a miss.
+
+Node calls run on napi's tokio runtime. Python calls block a worker thread without holding the interpreter lock, and the Python layer runs them through `asyncio.to_thread`.
+
+`veracache/ai` is middleware for the Vercel AI SDK. It follows the proxy's rules: any call option it does not know separates entries, and only complete text answers are stored.
+
+## 11. Eval
 
 `veracache-eval` drives the real `Cache` through a replay with a store and clock it controls, so measured behavior is shipped behavior.
 
@@ -213,11 +229,11 @@ log ──► embed once ──► replay per threshold ──► decision recor
 
 Golden embeddings are precomputed per embedder id and committed, so CI needs no model.
 
-## 11. Observability
+## 12. Observability
 
 Each lookup opens a `tracing` span with its candidates, scores, thresholds, reject reasons, and final decision. The same structured decision record feeds logs, `veracache inspect`, and eval, so there is one definition of what happened.
 
-## 12. Failure behavior
+## 13. Failure behavior
 
 | Failure | Behavior |
 |---|---|
@@ -229,7 +245,7 @@ Each lookup opens a `tracing` span with its candidates, scores, thresholds, reje
 | Stream cut before `[DONE]` | Not cached |
 | Unsafe proxy config | Refuse to start |
 
-## 13. Extension points
+## 14. Extension points
 
 | To add | Implement | Registered in |
 |---|---|---|
