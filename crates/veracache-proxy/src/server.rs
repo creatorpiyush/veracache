@@ -38,7 +38,15 @@ const TOKEN: &str = "x-veracache-token";
 /// Marks headers meant for the proxy. None are sent upstream.
 const OWN_PREFIX: &str = "x-veracache";
 /// Headers that can identify a caller to an OpenAI-compatible API.
-const CREDENTIALS: [&str; 3] = ["authorization", "api-key", "x-api-key"];
+const CREDENTIALS: [&str; 5] = [
+    "authorization",
+    "api-key",
+    "x-api-key",
+    "x-goog-api-key",
+    "cookie",
+];
+/// Headers that choose what one credential acts for.
+const SCOPES: [&str; 2] = ["openai-organization", "openai-project"];
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REQUEST_BYTES: usize = 64 << 20;
@@ -107,7 +115,9 @@ impl App {
     fn tenant(&self, headers: &HeaderMap) -> Option<String> {
         match (self.config.tenant.mode, self.config.tenant.source) {
             (TenantMode::Single, _) => Some("single".into()),
-            (TenantMode::Shared, TenantSource::ApiKey) => credentials_hash(headers),
+            (TenantMode::Shared, TenantSource::ApiKey) => {
+                credentials_hash(headers, &self.config.tenant.extra_headers)
+            }
             (TenantMode::Shared, TenantSource::Header) => {
                 // Two values mean a gateway added its own next to a client's.
                 let mut values = headers.get_all(TENANT).iter();
@@ -176,18 +186,24 @@ impl App {
     }
 }
 
-/// Hashes every credential the caller sent. All of them count, because a
-/// client may send a placeholder in one header and its real key in another.
-fn credentials_hash(headers: &HeaderMap) -> Option<String> {
+/// Hashes every credential the caller sent, and what it acts for. All of them
+/// count, because a client may send a placeholder in one header and its real
+/// key in another. `None` if the caller sent no credential.
+fn credentials_hash(headers: &HeaderMap, extra: &[String]) -> Option<String> {
     let mut hasher = blake3::Hasher::new_derive_key("veracache tenant from caller credentials v1");
     let mut found = false;
-    for name in CREDENTIALS {
+    let extra: Vec<_> = extra.iter().map(|name| name.to_ascii_lowercase()).collect();
+    let credentials = CREDENTIALS
+        .into_iter()
+        .chain(extra.iter().map(String::as_str));
+    let names = credentials.map(|name| (name, true));
+    for (name, is_credential) in names.chain(SCOPES.map(|name| (name, false))) {
         for value in headers.get_all(name) {
             let value = value.as_bytes().trim_ascii();
             if value.is_empty() || value.eq_ignore_ascii_case(b"bearer") {
                 continue;
             }
-            found = true;
+            found |= is_credential;
             for part in [name.as_bytes(), value] {
                 hasher.update(&(part.len() as u64).to_le_bytes());
                 hasher.update(part);
@@ -373,7 +389,7 @@ async fn complete(app: Arc<App>, endpoint: Endpoint, request: Request) -> Respon
         Err(message) => return error(StatusCode::BAD_REQUEST, message),
     };
 
-    let mut response = match app.plan(&parts.headers, &controls, endpoint, &body) {
+    let mut response = match app.plan(&parts, &controls, endpoint, &body) {
         Err(reason) => {
             tracing::debug!(reason, "not cacheable");
             app.metrics.served(Served::Bypass);
@@ -384,7 +400,8 @@ async fn complete(app: Arc<App>, endpoint: Endpoint, request: Request) -> Respon
             None => {
                 app.metrics.served(Served::Miss);
                 let policy = &app.config.policy;
-                let ttl = controls.ttl.unwrap_or(Duration::from_secs(policy.ttl_secs));
+                let longest = Duration::from_secs(policy.ttl_secs);
+                let ttl = controls.ttl.map_or(longest, |ttl| ttl.min(longest));
                 let version = Some(policy.version.clone()).filter(|v| !v.is_empty());
                 let pending = Pending {
                     app: app.clone(),
@@ -426,7 +443,7 @@ impl App {
     /// Decides whether a request may use the cache. `Err` says why not.
     fn plan(
         &self,
-        headers: &HeaderMap,
+        parts: &Parts,
         controls: &Controls,
         endpoint: Endpoint,
         body: &[u8],
@@ -434,8 +451,10 @@ impl App {
         if controls.off {
             return Err("x-veracache-mode is off");
         }
-        let request = openai::parse(endpoint, body, &self.config.policy)?;
-        let tenant = self.tenant(headers).ok_or("the tenant is unknown")?;
+        let mut request = openai::parse(endpoint, body, &self.config.policy)?;
+        // Upstream sees the query, so it may change the answer.
+        request.isolation["query"] = parts.uri.query().into();
+        let tenant = self.tenant(&parts.headers).ok_or("the tenant is unknown")?;
         let key = cache_request(&self.config, &tenant, &request);
         if self.cache.entry_id(&key).is_none() {
             return Err("the conversation has earlier turns");

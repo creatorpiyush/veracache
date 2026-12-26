@@ -4,6 +4,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::path::Path;
 
+use axum::http::HeaderName;
 use figment::Figment;
 use figment::providers::{Env, Format, Toml};
 use reqwest::Url;
@@ -101,6 +102,9 @@ pub struct Tenant {
     /// Confirms that a gateway in front of the proxy sets
     /// `x-veracache-tenant` and removes any value a client sent.
     pub trusted_gateway: bool,
+    /// Other request headers that tell callers apart, such as a custom auth
+    /// header. Each distinct value gets its own cache.
+    pub extra_headers: Vec<String>,
 }
 
 /// Whether callers are separate tenants.
@@ -137,7 +141,8 @@ pub struct Policy {
     pub cache_tool_calls: bool,
     /// Larger responses are delivered but not stored.
     pub max_entry_bytes: usize,
-    /// Seconds an entry lives, unless a request sets `x-veracache-ttl`.
+    /// Longest an entry may live, in seconds. A request can ask for less with
+    /// `x-veracache-ttl`.
     pub ttl_secs: u64,
     /// Cache version. Changing it starts an empty cache.
     pub version: String,
@@ -245,9 +250,24 @@ impl Config {
             Ok(url)
                 if matches!(url.scheme(), "http" | "https")
                     && url.has_host()
+                    && url.username().is_empty()
+                    && url.password().is_none()
                     && url.query().is_none()
                     && url.fragment().is_none() => {}
-            _ => return refuse("upstream.base_url must be an http or https URL with no query"),
+            // The URL is logged at startup, so it must not hold a password.
+            _ => {
+                return refuse(
+                    "upstream.base_url must be an http or https URL with no credentials and no \
+                     query",
+                );
+            }
+        }
+        for name in &self.tenant.extra_headers {
+            if name.parse::<HeaderName>().is_err() {
+                return Err(ConfigError(format!(
+                    "tenant.extra_headers has {name:?}, which is not a header name"
+                )));
+            }
         }
         if self.upstream.idle_timeout_secs == 0 || self.policy.lookup_timeout_ms == 0 {
             return refuse("timeouts must be at least 1");
@@ -303,6 +323,14 @@ mod tests {
             ("admin_token = ' '", "admin_token is empty"),
             ("[upstream]\nbase_url = 'ftp://x'", "upstream.base_url"),
             ("[upstream]\nbase_url = 'nope'", "upstream.base_url"),
+            (
+                "[upstream]\nbase_url = 'https://user:pass@x/v1'",
+                "no credentials",
+            ),
+            (
+                "[tenant]\nextra_headers = ['not a header']",
+                "tenant.extra_headers",
+            ),
             ("[policy]\nttl_secs = 0", "policy.ttl_secs"),
             ("[policy]\nmax_temperature = -1", "policy.max_temperature"),
             ("[cache]\nthreshold = 0", "threshold must be above 0"),
