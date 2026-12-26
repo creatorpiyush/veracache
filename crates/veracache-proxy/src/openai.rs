@@ -506,6 +506,21 @@ mod tests {
         body
     }
 
+    /// RUSTSEC-2026-0650: this crashed the process, so a single request could
+    /// stop the proxy for everyone.
+    #[test]
+    fn hidden_nesting_does_not_overflow_the_stack() {
+        let mut nested = "1".to_owned();
+        for _ in 0..400 {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        let body = format!(r#"{{"model":"m","messages":[],"x":{nested}}}"#);
+        assert!(parse(Endpoint::Chat, body.as_bytes(), &Policy::default()).is_err());
+    }
+
     #[test]
     fn requests_that_must_not_be_cached_say_why() {
         let image = json!([{"type": "image_url", "image_url": {"url": "x"}}]);
