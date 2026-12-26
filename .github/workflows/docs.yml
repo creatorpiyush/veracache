@@ -1,0 +1,43 @@
+# Builds the documentation site. Publishing it is a manual run of this workflow.
+name: Docs
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/docs.yml
+      - docs/**
+      - crates/*/README.md
+      - crates/veracache/examples/**
+      - veracache.example.toml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: peaceiris/actions-mdbook@v2.0.0
+        with:
+          mdbook-version: 0.5.4
+      - run: mdbook build docs/book
+      - uses: actions/upload-pages-artifact@v5.0.1
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          path: target/book
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/deploy-pages@v5.0.1
+        id: deploy

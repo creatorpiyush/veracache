@@ -1,0 +1,11 @@
+[book]
+title = "veracache"
+description = "A semantic cache for LLMs where a hit must be proven safe, not just similar"
+language = "en"
+
+[build]
+build-dir = "../../target/book"
+
+[output.html]
+git-repository-url = "https://github.com/creatorpiyush/veracache"
+edit-url-template = "https://github.com/creatorpiyush/veracache/edit/main/docs/book/{path}"

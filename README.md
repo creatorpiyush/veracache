@@ -13,7 +13,7 @@ Most semantic caches embed a prompt, find its nearest neighbour, and return the 
 | Capital of France? | Capital of Germany? | Entity |
 | Revenue in Q2 | Revenue in Q3 | Number |
 | Recipe with nuts | Recipe without nuts | Negation |
-| Flights to Delhi | Flights from Delhi | Direction |
+| Trains from Rome to Milan | Trains from Milan to Rome | Direction |
 | Weather today? | Weather tomorrow? | Date |
 
 When a cache gets these wrong, nothing errors. The user just gets the wrong answer.
@@ -29,6 +29,40 @@ request → exact match? → embed → nearest neighbours → threshold
 ```
 
 If veracache cannot show a hit is safe, it treats it as a miss. A miss costs a little money. A false hit costs trust.
+
+## Results
+
+False-hit results on the held-out golden split at threshold 0.88 with bge-small-en-v1.5: 62 pairs, 31 should-hit and 31 should-miss. The guard categories were run once after tuning the guards; the `language` category was added later and run once after tuning the language check.
+
+| Category | False-hit rate, threshold only | False-hit rate, guarded | Hit recall, threshold only | Hit recall, guarded |
+|---|---|---|---|---|
+| date | 40.0% | 0.0% | 100.0% | 100.0% |
+| direction | 50.0% | 0.0% | 100.0% | 100.0% |
+| entity | 0.0% | 0.0% | 100.0% | 100.0% |
+| follow_up | 60.0% | 0.0% | 66.7% | 66.7% |
+| language | 62.5% | n/a, nothing served | 42.9% | 0.0% |
+| length | 0.0% | 0.0% | 100.0% | 100.0% |
+| negation | 50.0% | 0.0% | 100.0% | 66.7% |
+| number | 40.0% | 0.0% | 100.0% | 100.0% |
+| quote | 0.0% | 0.0% | 100.0% | 100.0% |
+| **All** | **40.9%** | **0.0%** | **83.9%** | **71.0%** |
+
+Reproduce with `cargo run -p veracache-eval --example guarded held_out 0.88`.
+
+Read these numbers with care. The suite is small and self-authored, so 18 false hits stopped is not a production false-hit rate. At 0.88, similarity alone stops every entity, quote, and length false hit in this split, so it does not exercise those three guards. Run your own logs through `veracache eval` before trusting it.
+
+Prompts that are not English get exact matches only, because the guards only understand English. That is why `language` hit recall is 0%. Of its 7 should-hit pairs, similarity alone served 3, and the language check refuses all 3: a French and a Chinese paraphrase, refused on purpose, and "npm ERR ERESOLVE fix", short English jargon the check cannot recognize. Every other category has the same recall as before the language check.
+
+### Speed
+
+| | Median | 99th percentile | Command |
+|---|---|---|---|
+| Exact hit, 100,000 entries | 1.4 µs | 1.8 µs | `cargo bench -p veracache --bench lookup` |
+| Semantic hit, 100,000 entries | 64 µs | 124 µs | the same |
+| Embedding a short prompt | 7.7 ms | 13 ms | `cargo bench -p veracache --bench embed` |
+| What the proxy adds to a miss | 0.5 ms | 1.0 ms | `cargo bench -p veracache-proxy --bench overhead` |
+
+Measured on an Apple M4 Pro that was doing other work too. All but the third use synthetic vectors, so they leave out embedding time. The lookups use four-word prompts, so real prompts will cost more.
 
 ## Works today
 
@@ -179,38 +213,6 @@ Each would-be hit is judged by your labels first (`{"a": "r1", "b": "r7", "label
 
 ONNX Runtime has no prebuilt binaries for the last two rows. Build those targets with `--no-default-features` and use the remote embedder.
 
-## Results
-
-False-hit results on the held-out golden split at threshold 0.88 with bge-small-en-v1.5: 62 pairs, 31 should-hit and 31 should-miss. The guard categories were run once after tuning the guards; the `language` category was added later and run once after tuning the language check.
-
-| Category | False-hit rate, threshold only | False-hit rate, guarded | Hit recall, threshold only | Hit recall, guarded |
-|---|---|---|---|---|
-| date | 40.0% | 0.0% | 100.0% | 100.0% |
-| direction | 50.0% | 0.0% | 100.0% | 100.0% |
-| entity | 0.0% | 0.0% | 100.0% | 100.0% |
-| follow_up | 60.0% | 0.0% | 66.7% | 66.7% |
-| language | 62.5% | n/a, nothing served | 42.9% | 0.0% |
-| length | 0.0% | 0.0% | 100.0% | 100.0% |
-| negation | 50.0% | 0.0% | 100.0% | 66.7% |
-| number | 40.0% | 0.0% | 100.0% | 100.0% |
-| quote | 0.0% | 0.0% | 100.0% | 100.0% |
-| **All** | **40.9%** | **0.0%** | **83.9%** | **71.0%** |
-
-Reproduce with `cargo run -p veracache-eval --example guarded held_out 0.88`.
-
-Read these numbers with care. The suite is small and self-authored, so 18 false hits stopped is not a production false-hit rate. At 0.88, similarity alone stops every entity, quote, and length false hit in this split, so it does not exercise those three guards. Run your own logs through `veracache eval` before trusting it.
-
-Prompts that are not English get exact matches only, because the guards only understand English. That is why `language` hit recall is 0%. Of its 7 should-hit pairs, similarity alone served 3, and the language check refuses all 3: a French and a Chinese paraphrase, refused on purpose, and "npm ERR ERESOLVE fix", short English jargon the check cannot recognize. Every other category has the same recall as before the language check.
-
-Lookup latency at 100k entries, from `cargo bench -p veracache --bench lookup`:
-
-| Bench | Mean |
-|---|---|
-| Exact hit | 1.5µs |
-| Semantic hit | 78µs |
-
-These are early numbers from an Apple M4 Pro, with synthetic vectors and a fake embedder. Semantic lookups run the language check and the default guards, but on four-word prompts, so real prompts will cost more.
-
 ## Roadmap
 
 | Phase | Delivers | Status |
@@ -223,13 +225,16 @@ These are early numbers from an Apple M4 Pro, with synthetic vectors and a fake 
 | 5 | SQLite, Redis, and pgvector backends | Done |
 | 6 | Node and Python packages | Done |
 | 7 | Adaptive per-entry thresholds | Done |
-| 8 | v0.1 launch | Next |
+| 8 | v0.1 launch: docs, benchmarks, release automation | Ready, not published |
 
 ## Documentation
 
+- [User guide](docs/book/src/SUMMARY.md): setup, configuration, stores, guards, evaluation, and limits
 - [ARCH.md](ARCH.md): system design
 - [Adaptive thresholds](docs/adaptive-thresholds.md): the math, and what it does not guarantee
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute
+- [Releasing](docs/releasing.md): how a version is published
+- [CHANGELOG.md](CHANGELOG.md)
 
 ## License
 
