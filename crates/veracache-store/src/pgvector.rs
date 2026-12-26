@@ -12,7 +12,7 @@ use veracache_core::{
 };
 
 use crate::Clock;
-use crate::memory::scored;
+use crate::memory::score;
 use crate::record::{Document, check_dim, fixed, from_json, millis, store_error, to_json};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -168,10 +168,12 @@ impl VectorStore for PgvectorStore {
         .fetch_all(&self.pool)
         .await
         .map_err(store_error)?;
-        rows.iter()
-            .map(|row| Ok(scored(&read(row)?, vector)))
-            .filter_map(Result::transpose)
-            .collect()
+        let mut candidates = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let entry = read(row)?;
+            candidates.extend(score(&entry, vector).map(|score| Candidate { entry, score }));
+        }
+        Ok(candidates)
     }
 
     async fn get_exact(&self, ns: &Namespace, key_hash: &[u8; 32]) -> Result<Option<CacheEntry>> {

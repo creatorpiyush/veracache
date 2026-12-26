@@ -13,7 +13,7 @@ use veracache_core::{
 };
 
 use crate::Clock;
-use crate::memory::scored;
+use crate::memory::score;
 use crate::record::{
     Document, check_dim, decode_vector, encode_vector, fixed, from_json, millis, store_error,
     to_json,
@@ -297,8 +297,9 @@ impl VectorStore for RedisStore {
         let mut candidates = Vec::with_capacity(keys.len());
         for fields in entries.await.map_err(store_error)? {
             // An entry can be deleted between the two calls.
-            let entry = read(&fields)?.filter(|entry| entry.namespace == *ns);
-            candidates.extend(entry.and_then(|entry| scored(&entry, vector)));
+            if let Some(entry) = read(&fields)?.filter(|entry| entry.namespace == *ns) {
+                candidates.extend(score(&entry, vector).map(|score| Candidate { entry, score }));
+            }
         }
         candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
         Ok(candidates)

@@ -33,5 +33,10 @@ name = "paraphrase"
 required-features = ["local"]
 
 [[bench]]
+name = "embed"
+harness = false
+required-features = ["local"]
+
+[[bench]]
 name = "lookup"
 harness = false

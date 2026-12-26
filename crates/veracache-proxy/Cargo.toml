@@ -26,3 +26,7 @@ veracache = { workspace = true, features = ["local"] }
 figment = { workspace = true, features = ["test"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 veracache = { workspace = true, features = ["sqlite"] }
+
+[[bench]]
+name = "overhead"
+harness = false
