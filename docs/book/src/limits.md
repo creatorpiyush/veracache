@@ -2,7 +2,7 @@
 
 A guard pipeline lowers the risk of a wrong answer. It does not remove it.
 
-**What the guards cannot see.** They compare numbers, dates, names, negations, directions, quotes, and length. Two prompts that differ in anything else and are similar enough will match: "is it safe to eat raw eggs" and "is it healthy to eat raw eggs", for example. A name on only one side does not count as a conflict either, and neither does `to` against `from`: "flights from Delhi" gets the answer to "flights to Delhi". A higher threshold helps. So does [measuring](eval.md).
+**What the guards cannot see.** They compare numbers, dates, names, negations, directions, quotes, and length. Two prompts that differ in anything else and are similar enough will match: "is it safe to eat raw eggs" and "is it healthy to eat raw eggs", for example. A name on only one side does not count as a conflict either. A higher threshold helps. So does [measuring](eval.md).
 
 **Answers go stale.** The cache does not know that the world changed. Set a TTL that fits your data, and change `version` when your sources change. The proxy keeps answers for at most 24 hours by default.
 

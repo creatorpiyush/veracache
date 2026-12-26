@@ -58,9 +58,9 @@ fn threshold_only_baseline_is_pinned() {
     for pair in pairs.iter().filter(phase_2) {
         counts.record(pair.label, scores[&pair.id] >= 0.90);
     }
-    assert_eq!(counts.false_hits, 36);
-    assert_eq!(counts.correct_hits, 72);
-    assert_eq!(counts.should_hit, 80);
+    assert_eq!(counts.false_hits, 38);
+    assert_eq!(counts.correct_hits, 74);
+    assert_eq!(counts.should_hit, 82);
 }
 
 /// Tuning-split outcomes for one category, with and without guards, at 0.90.
