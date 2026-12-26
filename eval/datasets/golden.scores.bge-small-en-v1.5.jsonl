@@ -89,6 +89,8 @@
 {"hash":"504a4c91ee28934c6b2e589582e743933a146973537818d10cf721bb51bb7600","id":"direction-hit-11","score":0.983374}
 {"hash":"8e6a1600fe2f92e993d495ea88fac0769d3475af69af68a3d780a46666392516","id":"direction-hit-12","score":0.997281}
 {"hash":"2987dcfa80bdfa4ed89b055eeafa1472ae377cfd4e5f4b8133cbcdba944e2c37","id":"direction-hit-13","score":0.949811}
+{"hash":"c609c6b238dffd45b97e45ac9443a847e05e7622467f74cb6d0c637bfdc5ab13","id":"direction-hit-14","score":0.984696}
+{"hash":"2a51cb5e90eb55592a131f2c91b42c949405f9effda69bdb568ade5e8dacb45c","id":"direction-hit-15","score":0.996451}
 {"hash":"b87f0a4f10469dc8a482bda62230b44f87aeed59d97059df6be8fd5a61eda826","id":"direction-miss-01","score":0.996174}
 {"hash":"8bd3c5bc489e9c8ad2f34b8ae3535b3e621b81d23a07e801591a482d1df16208","id":"direction-miss-02","score":0.994773}
 {"hash":"e247ce3ca5419c9383b32e42feff7a7578e072cacef1be1c9df6b607cfbe7938","id":"direction-miss-03","score":0.997429}
@@ -102,6 +104,8 @@
 {"hash":"50b5851b7a1e03ee26eb4feff0fafa6e72b30f142743ebce82d3ef866113c861","id":"direction-miss-11","score":0.953023}
 {"hash":"5fb46cbb3aaa5f28e1a401d9a9f3856259769b96a696ebae37e26402b068c0f6","id":"direction-miss-12","score":0.99487}
 {"hash":"6f020d928475706f0587c70a18976df109fc84d08525a8f4b2e1aebf18e50598","id":"direction-miss-13","score":0.896022}
+{"hash":"4ee747a2ce671a119d331b6cd23ea50d2dbf89b95d47cc6dfe27725f6103d07c","id":"direction-miss-14","score":0.989986}
+{"hash":"e364a81951aeac9f968904e9e9464b74abe3503d74e398e7b4068a5730390c5d","id":"direction-miss-15","score":0.990147}
 {"hash":"eeb83c75fdae0d1b187e69e19d10bbd8699e9283fe464a0c218756c58b93ee29","id":"entity-hit-01","score":0.899407}
 {"hash":"ab3a02eadc4a855a49ba8cd913c1bc601c10b34359abc3a68b633c46f7eb4e99","id":"entity-hit-02","score":0.921997}
 {"hash":"90024848942077a97ae4bb36cb0a509d07060824e21b9f81b63ab4d27934c8b3","id":"entity-hit-03","score":0.977743}

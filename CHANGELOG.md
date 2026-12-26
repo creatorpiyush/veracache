@@ -33,6 +33,7 @@ Generated from the commit messages by [git-cliff](https://git-cliff.org).
 - proxy: Isolate by query and project, cap TTL, hide passwords
 - proxy: Never treat a cookie alone as a caller's identity
 - proxy: Stop one crafted request from crashing the process
+- guard: Reject to and from the same place
 
 ### Faster
 

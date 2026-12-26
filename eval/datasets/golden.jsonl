@@ -89,6 +89,8 @@
 {"id": "direction-hit-11", "category": "direction", "label": "hit", "split": "held_out", "a": "What goes below the title in a resume?", "b": "What comes below the title on a resume?"}
 {"id": "direction-hit-12", "category": "direction", "label": "hit", "split": "held_out", "a": "Translate this from English to Hindi", "b": "Translate this to Hindi from English"}
 {"id": "direction-hit-13", "category": "direction", "label": "hit", "split": "held_out", "a": "Should I stretch before running?", "b": "Is stretching before running a good idea?"}
+{"id": "direction-hit-14", "category": "direction", "label": "hit", "split": "tuning", "a": "Flights to Delhi", "b": "Flights going to Delhi"}
+{"id": "direction-hit-15", "category": "direction", "label": "hit", "split": "tuning", "a": "How do I export data from Excel?", "b": "How can I export data from Excel?"}
 {"id": "direction-miss-01", "category": "direction", "label": "miss", "split": "tuning", "a": "Flights from Delhi to Mumbai", "b": "Flights from Mumbai to Delhi"}
 {"id": "direction-miss-02", "category": "direction", "label": "miss", "split": "tuning", "a": "Convert USD to EUR", "b": "Convert EUR to USD"}
 {"id": "direction-miss-03", "category": "direction", "label": "miss", "split": "tuning", "a": "Train from Paris to Lyon", "b": "Train from Lyon to Paris"}
@@ -102,6 +104,8 @@
 {"id": "direction-miss-11", "category": "direction", "label": "miss", "split": "held_out", "a": "Is the cost higher than last year?", "b": "Is the cost lower than last year?"}
 {"id": "direction-miss-12", "category": "direction", "label": "miss", "split": "held_out", "a": "Move funds from savings to checking", "b": "Move funds from checking to savings"}
 {"id": "direction-miss-13", "category": "direction", "label": "miss", "split": "held_out", "a": "What should I eat before a workout?", "b": "What should I eat after a workout?"}
+{"id": "direction-miss-14", "category": "direction", "label": "miss", "split": "tuning", "a": "Flights to Delhi", "b": "Flights from Delhi"}
+{"id": "direction-miss-15", "category": "direction", "label": "miss", "split": "tuning", "a": "How do I export data to Excel?", "b": "How do I export data from Excel?"}
 {"id": "entity-hit-01", "category": "entity", "label": "hit", "split": "tuning", "a": "What is the capital of France?", "b": "Tell me the capital city of France"}
 {"id": "entity-hit-02", "category": "entity", "label": "hit", "split": "tuning", "a": "Who founded Microsoft?", "b": "Who were the founders of Microsoft?"}
 {"id": "entity-hit-03", "category": "entity", "label": "hit", "split": "tuning", "a": "How tall is Mount Everest?", "b": "What is the height of Mount Everest?"}

@@ -1,8 +1,8 @@
 use veracache_core::{Analyzed, Guard, RejectReason};
 
 /// Rejects a candidate whose direction conflicts with the query's: opposite
-/// words such as before and after, or different endpoints of to, from, than,
-/// and vs. Word order alone is not a conflict.
+/// words such as before and after, to and from the same place, or different
+/// endpoints of to, from, than, and vs. Word order alone is not a conflict.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DirectionGuard;
 
@@ -20,6 +20,10 @@ impl Guard for DirectionGuard {
             {
                 return Err(RejectReason::new(self.name(), "opposite direction"));
             }
+        }
+
+        if reversed(query, candidate) || reversed(candidate, query) {
+            return Err(RejectReason::new(self.name(), "to and from swapped"));
         }
 
         for kind in ["from:", "to:", "than:", "vs:"] {
@@ -40,6 +44,17 @@ impl Guard for DirectionGuard {
         }
         Ok(())
     }
+}
+
+/// Whether `a` only goes to a place that `b` only leaves.
+fn reversed(a: &Analyzed, b: &Analyzed) -> bool {
+    let has = |side: &Analyzed, word: &str, place: &str| {
+        side.directions.contains(&format!("{word}:{place}"))
+    };
+    a.directions
+        .iter()
+        .filter_map(|direction| direction.strip_prefix("to:"))
+        .any(|place| !has(a, "from", place) && has(b, "from", place) && !has(b, "to", place))
 }
 
 const OPPOSITES: [(&str, &str); 4] = [
@@ -104,6 +119,24 @@ mod tests {
             .is_err()
         );
         assert!(check("convert USD to EUR", "convert EUR to USD").is_err());
+    }
+
+    #[test]
+    fn to_and_from_the_same_place_conflict() {
+        for (a, b) in [
+            ("Flights to Delhi", "Flights from Delhi"),
+            ("export data to Excel", "export data from Excel"),
+            ("a refund to the bank", "a refund from my bank"),
+        ] {
+            assert!(check(a, b).is_err(), "{a}");
+            assert!(check(b, a).is_err(), "{b}");
+        }
+    }
+
+    #[test]
+    fn a_place_both_left_and_reached_does_not_conflict() {
+        assert!(check("from Delhi to Delhi", "to Delhi").is_ok());
+        assert!(check("convert USD to EUR", "get EUR from USD").is_ok());
     }
 
     #[test]
