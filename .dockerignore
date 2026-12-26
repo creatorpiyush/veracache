@@ -5,3 +5,4 @@
 !crates
 crates/*/node_modules
 crates/*/target
+crates/*/*.node

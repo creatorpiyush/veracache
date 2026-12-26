@@ -20,6 +20,8 @@ exceptions = [
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
     # The same, of redis.
     { allow = ["BSL-1.0"], crate = "xxhash-rust" },
+    # Only used while building the Python package. Not part of it.
+    { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" },
 ]
 
 [bans]
