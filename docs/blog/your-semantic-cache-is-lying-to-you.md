@@ -32,13 +32,13 @@ cargo run -p veracache-cli -- inspect --input log.jsonl --id 2
 
 ## "Just raise the threshold"
 
-This is the usual advice, so I measured it. I wrote 210 pairs of questions: half should share an answer, and half look alike but should not. Then I counted, at each threshold, how many of the served answers were wrong.
+This is the usual advice, so I measured it. I wrote 240 pairs of questions: half should share an answer, and half look alike but should not. Then I counted, at each threshold, how many of the served answers were wrong.
 
 | Threshold | Served answers that are wrong | Paraphrases still found |
 |---|---|---|
-| 0.88 | 40.4% | 91.4% |
-| 0.94 | 35.1% | 68.6% |
-| 0.98 | **46.0%** | 25.7% |
+| 0.88 | 41.9% | 92.5% |
+| 0.94 | 37.2% | 71.7% |
+| 0.98 | **44.6%** | 30.0% |
 
 `cargo run -p veracache-eval --example baseline`
 
@@ -52,7 +52,7 @@ I built [veracache](https://github.com/creatorpiyush/veracache) around a differe
 
 The checks are plain code, not another model. They take microseconds, and they can tell you why they said no.
 
-I kept 62 more pairs aside, and ran each check on them only once, after I had finished tuning it:
+I kept 62 more pairs aside, and never tuned the checks on them:
 
 | | Similarity alone | With the checks |
 |---|---|---|

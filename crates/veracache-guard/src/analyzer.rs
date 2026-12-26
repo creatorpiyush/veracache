@@ -8,7 +8,7 @@ use crate::negation::extract_negations;
 use crate::number::{extract_numbers, extract_special_words};
 use crate::quote::extract_quotes;
 
-const FEATURE_VERSION: u32 = 3;
+const FEATURE_VERSION: u32 = 4;
 
 /// Extracts guard features from English prompts.
 #[derive(Debug, Clone, Copy, Default)]
@@ -67,10 +67,11 @@ mod tests {
     }
 
     // Entries analyzed in an older way must be rejected instead of compared.
-    // Version 1 had no language check, and version 2 took "5²" for 52.
+    // Version 1 had no language check, version 2 took "5²" for 52, and version 3
+    // skipped units and words like "200mg".
     #[test]
     fn feature_version_counts_every_change_to_the_features() {
-        assert_eq!(EnglishAnalyzer.feature_version(), 3);
+        assert_eq!(EnglishAnalyzer.feature_version(), 4);
     }
 
     #[test]

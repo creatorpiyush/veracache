@@ -58,9 +58,9 @@ fn threshold_only_baseline_is_pinned() {
     for pair in pairs.iter().filter(phase_2) {
         counts.record(pair.label, scores[&pair.id] >= 0.90);
     }
-    assert_eq!(counts.false_hits, 42);
-    assert_eq!(counts.correct_hits, 82);
-    assert_eq!(counts.should_hit, 90);
+    assert_eq!(counts.false_hits, 57);
+    assert_eq!(counts.correct_hits, 96);
+    assert_eq!(counts.should_hit, 105);
 }
 
 /// Tuning-split outcomes for one category, with and without guards, at 0.90.
@@ -114,7 +114,9 @@ fn number_guard_stops_number_false_hits_and_keeps_true_hits() {
     let (plain, guarded) = tuning_counts("number");
     assert!(plain.false_hits > 0);
     assert_eq!(guarded.false_hits, 0);
-    assert_eq!(guarded.correct_hits, plain.correct_hits);
+    // number-hit-33 and -34 are the price of number-miss-33: next to a number, a
+    // unit on one side only counts as a difference.
+    assert_eq!(guarded.correct_hits, plain.correct_hits - 2);
 }
 
 #[test]
