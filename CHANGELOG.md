@@ -1,0 +1,39 @@
+# Changelog
+
+Generated from the commit messages by [git-cliff](https://git-cliff.org).
+
+## 0.1.0 (2026-12-26)
+
+### Added
+
+- core: Add core types and traits
+- core: Add normalization, namespace builder, and context rules
+- store: Add memory store and conformance suite
+- core: Add exact and semantic lookup pipeline
+- embed: Add local embedder and LRU (#3)
+- embed: Add OpenAI-compatible remote embedder (#4)
+- store: Add HNSW index for large namespaces (#5)
+- Add paraphrase example and lookup benches (#6)
+- eval: Add golden suite and threshold-only baseline (#9)
+- Add guard pipeline and NumberGuard (#10)
+- guard: Add date, negation, and direction guards (#11)
+- guard: Add entity, quote, and length guards (#12)
+- Add route guards, decision records, and Phase 2 results (#14)
+- Give non-English prompts exact matches only (#15)
+- Add eval, replay, and inspect commands (#16)
+- Add the OpenAI-compatible proxy
+- Add SQLite, Redis, and pgvector stores and a no-text mode
+- Add Node and Python packages
+- Learn a similarity threshold for each entry from feedback
+- cli: Print the version with --version
+
+### Fixed
+
+- bench: Make lookup bench pass with guards on (#13)
+- proxy: Isolate by query and project, cap TTL, hide passwords
+- proxy: Never treat a cookie alone as a caller's identity
+- proxy: Stop one crafted request from crashing the process
+
+### Faster
+
+- store: Copy only the winning entries in a search

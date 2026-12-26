@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Early development: exact and semantic lookup, guards, the English language check (other languages get exact matches only), decision records, both embedders, all stores (memory, SQLite, Redis, pgvector), the eval CLI (`eval`, `replay`, `inspect`), the proxy (`serve`), and the Node and Python packages, and adaptive thresholds (off by default; the math is in `docs/adaptive-thresholds.md`) work. Nothing is published yet. The design is in `ARCH.md`.
+Early development: exact and semantic lookup, guards, the English language check (other languages get exact matches only), decision records, both embedders, all stores (memory, SQLite, Redis, pgvector), the eval CLI (`eval`, `replay`, `inspect`), the proxy (`serve`), and the Node and Python packages, and adaptive thresholds (off by default; the math is in `docs/adaptive-thresholds.md`) work. The docs site (`docs/book`) and the release workflow (`docs/releasing.md`) are ready. Nothing is published yet. The design is in `ARCH.md`.
 
 ## What this is
 
@@ -27,6 +27,7 @@ cargo test -p veracache-guard                # one crate
 cargo test -p veracache-guard <test_name>    # one test
 cargo clippy --all-targets -- -D warnings    # lint (must be clean)
 cargo fmt --check                            # format check (must pass)
+mdbook build docs/book                       # docs site, into target/book
 cargo build -p veracache-cli && (cd tests/sdk && npm ci && npm test)   # OpenAI SDK against the proxy
 cargo test -p veracache-store --features pgvector,redis --lib -- --ignored   # stores that need Docker
 (cd crates/veracache-node && npm ci && npm run build && npm test)            # Node package
