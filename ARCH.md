@@ -1,6 +1,6 @@
 # Architecture: veracache
 
-Status: partly built. The lookup pipeline with guards, the English language check, decision records, both embedders, the memory store, the proxy, and all CLI commands exist. Everything else here is design.
+Status: partly built. The lookup pipeline with guards, the English language check, decision records, both embedders, all four stores, the proxy, and all CLI commands exist. Everything else here is design.
 
 ## 1. Overview
 
@@ -97,7 +97,7 @@ CacheEntry {
 }
 ```
 
-`prompt_text` and `analyzed_features` are absent in no-text mode. Guards cannot run without them, so that mode is exact-only unless the operator opts into unguarded semantic matching. `response` keeps the original JSON bytes, so a hit returns exactly what upstream sent, and streaming replay derives chunks from it.
+In no-text mode `prompt_text` is absent and `analyzed_features` keeps only the feature version and the language result. Guards cannot run without the rest, so that mode is exact-only unless the operator opts into unguarded semantic matching. `response` keeps the original JSON bytes, so a hit returns exactly what upstream sent, and streaming replay derives chunks from it.
 
 ## 5. Read path
 
@@ -160,14 +160,20 @@ namespace = blake3(format_version
 
 All backends share one contract and one conformance suite.
 
-| Backend | Vectors | Index | Notes |
+| Backend | Entries live | Search | Shared by processes |
 |---|---|---|---|
-| `memory` | In process | Brute force under ~5k per namespace, HNSW above | Default; optional snapshot |
-| `sqlite` | Blobs | In-memory ANN rebuilt on start | sqlite-vec evaluated later |
-| `redis` | RediSearch | RediSearch vector index | Feature-gated |
-| `pgvector` | Postgres | pgvector | Feature-gated |
+| `memory` | In process, at most `max_entries` | Brute force under ~5k per namespace, HNSW above | No |
+| `sqlite` | In a file and in process | `memory`, refilled on start | No, one process locks the file |
+| `redis` | Redis 8 or Redis Stack | RediSearch, exact within the namespace | Yes |
+| `pgvector` | Postgres | pgvector, exact within the namespace | Yes |
 
-Each namespace has its own index, so search cost does not grow with other tenants' data. TTL is checked at read time on every backend; background cleanup only reclaims space.
+`memory` is the default. The others are feature-gated.
+
+Search cost depends on the size of one namespace, not on other tenants' data. The two servers compare the query with every entry of the namespace, so no result is missed because of a filter. That gets slow in a namespace with more than about 50k entries, where an HNSW index would be needed.
+
+TTL is checked at read time on every backend; background cleanup only reclaims space.
+
+`sqlite` writes the file before memory and deletes from it first, so a deleted entry cannot return after a restart. The database file is readable only by its owner. Table, key, and file formats carry a version and the vector length, so a new format starts empty instead of misreading old data.
 
 ## 9. Proxy
 

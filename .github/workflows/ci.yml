@@ -21,6 +21,8 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: Swatinem/rust-cache@v2.9.3
       - run: cargo clippy --all-targets -- -D warnings
+      # What targets without the local embedder build.
+      - run: cargo clippy -p veracache --lib --no-default-features -- -D warnings
 
   test:
     runs-on: ubuntu-latest
@@ -33,13 +35,21 @@ jobs:
       - run: npm ci && npm test
         working-directory: tests/sdk
 
+  # The Redis and Postgres stores, against real servers in containers.
+  stores:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: Swatinem/rust-cache@v2.9.3
+      - run: cargo test -p veracache-store --features pgvector,redis --lib -- --ignored
+
   msrv:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - run: rustup toolchain install 1.92 --profile minimal
+      - run: rustup toolchain install 1.94 --profile minimal
       # The explicit toolchain overrides rust-toolchain.toml.
-      - run: cargo +1.92 check --workspace
+      - run: cargo +1.94 check --workspace
 
   # Reports numbers in the job log. Runs on push only, so it never blocks a PR.
   bench:

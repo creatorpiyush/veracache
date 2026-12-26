@@ -37,7 +37,8 @@ If veracache cannot show a hit is safe, it treats it as a miss. A miss costs a l
 - **Isolation**: a hit never crosses tenant, model, embedder, system prompt, tool schema, or conversation history.
 - **Local embedding**: runs bge-small-en-v1.5 in-process, offline once the model is downloaded.
 - **Remote embedding**: any OpenAI-compatible `/embeddings` API.
-- **In-memory store**: TTL, delete by tag or version, and an HNSW index for large namespaces.
+- **Four stores**: in memory, SQLite, Redis, or Postgres with pgvector. All pass one test suite and support TTL and delete by tag, version, or age.
+- **No-text mode**: `store_prompt_text = false` keeps prompts out of the store. Guards need the text, so only exact matches hit in this mode.
 - **Fails open**: if the store or embedder fails, the request is a miss, not an error.
 - **OpenAI-compatible proxy**: `veracache serve` answers repeats of `/v1/chat/completions` and `/v1/completions` from the cache, streaming included, and passes everything else through.
 - **Eval CLI**: `veracache eval` replays your own request log at many thresholds and recommends one for a target false-hit rate, as a table, JSON, or a self-contained HTML page. `veracache replay` and `veracache inspect` show how each request was decided.
@@ -45,11 +46,10 @@ If veracache cannot show a hit is safe, it treats it as a miss. A miss costs a l
 ## Planned
 
 - **Node and Python packages**, built on the same Rust core.
-- **More storage**: SQLite, Redis, pgvector.
 
 ## Try it
 
-You need Rust 1.92 or newer and a C++ compiler.
+You need Rust 1.94 or newer and a C++ compiler.
 
 ```sh
 git clone https://github.com/creatorpiyush/veracache.git
@@ -105,6 +105,23 @@ With Docker, mount a volume so the embedding model is downloaded once:
 ```sh
 docker build -t veracache .
 docker run -p 8080:8080 -v veracache:/data -e VERACACHE_ADMIN_TOKEN=change-me veracache
+```
+
+### Choose a store
+
+| `cache.store.kind` | Survives a restart | Shared by several proxies | Vector search |
+|---|---|---|---|
+| `memory` (default) | No | No | HNSW above 5,000 entries per namespace |
+| `sqlite` | Yes | No | Same as `memory`, rebuilt at startup |
+| `redis` | If Redis persists | Yes | Exact scan of the namespace |
+| `pgvector` | Yes | Yes | Exact scan of the namespace |
+
+`memory` and `sqlite` keep every entry in RAM, up to `max_entries`, and then drop the oldest. `redis` needs Redis 8 or Redis Stack, because it uses the query engine. Redis Cluster is not supported. As a library, each store other than `memory` is behind a feature of the same name.
+
+[compose.yaml](compose.yaml) runs the proxy with Redis:
+
+```sh
+VERACACHE_ADMIN_TOKEN=change-me docker compose up --build
 ```
 
 ### Evaluate your own traffic
@@ -176,8 +193,8 @@ These are early numbers from an Apple M4 Pro, with synthetic vectors and a fake 
 | 2 | Guard pipeline and golden test suite | Done |
 | 3 | Eval CLI | Done |
 | 4 | OpenAI-compatible proxy | Done |
-| 5 | SQLite, Redis, and pgvector backends | Next |
-| 6 | Node and Python packages | Planned |
+| 5 | SQLite, Redis, and pgvector backends | Done |
+| 6 | Node and Python packages | Next |
 | 7 | Adaptive per-entry thresholds | Planned |
 | 8 | v0.1 launch | Planned |
 

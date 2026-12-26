@@ -15,6 +15,8 @@ use veracache_store::MemoryStore;
 
 /// Recent embeddings kept, so that storing a miss does not embed twice.
 const EMBEDDING_LRU: usize = 10_000;
+/// Entries kept in memory by default.
+const MAX_ENTRIES: usize = 100_000;
 
 /// A credential. Its `Debug` output hides the value.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -42,6 +44,12 @@ pub struct Settings {
     pub embedder: EmbedderSettings,
     /// Where entries are kept.
     pub store: StoreSettings,
+    /// Whether to store prompts. Without them guards have nothing to compare,
+    /// so only exact matches can hit.
+    pub store_prompt_text: bool,
+    /// Lets entries stored without their prompt hit on similarity alone. This
+    /// gives up the protection against wrong answers, so it is off by default.
+    pub allow_unguarded_hits: bool,
     /// Overrides by route. The proxy uses the model name as the route.
     pub routes: BTreeMap<String, RouteSettings>,
 }
@@ -55,6 +63,8 @@ impl Default for Settings {
             prior_turns: 0,
             embedder: EmbedderSettings::default(),
             store: StoreSettings::default(),
+            store_prompt_text: config.store_text,
+            allow_unguarded_hits: config.unguarded,
             routes: BTreeMap::new(),
         }
     }
@@ -97,13 +107,46 @@ impl Default for EmbedderSettings {
 }
 
 /// Which store to use.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
-#[non_exhaustive]
 pub enum StoreSettings {
     /// In this process. Entries are lost when it exits.
-    #[default]
-    Memory,
+    Memory {
+        /// Entries kept. A full store drops its oldest ones.
+        #[serde(default = "default_max_entries")]
+        max_entries: usize,
+    },
+    /// In a SQLite file, and in memory for searching. One process can use a
+    /// file at a time.
+    Sqlite {
+        /// The database file. It is created if absent.
+        path: PathBuf,
+        /// Entries kept. A full store drops its oldest ones.
+        #[serde(default = "default_max_entries")]
+        max_entries: usize,
+    },
+    /// In Redis 8 or Redis Stack, which several processes can share.
+    Redis {
+        /// Such as `redis://user:password@host:6379`, or `rediss://` for TLS.
+        url: Secret,
+    },
+    /// In Postgres with pgvector, which several processes can share.
+    Pgvector {
+        /// Such as `postgres://user:password@host/database`.
+        url: Secret,
+    },
+}
+
+fn default_max_entries() -> usize {
+    MAX_ENTRIES
+}
+
+impl Default for StoreSettings {
+    fn default() -> Self {
+        Self::Memory {
+            max_entries: MAX_ENTRIES,
+        }
+    }
 }
 
 /// Overrides for one route.
@@ -139,6 +182,16 @@ impl Settings {
         check_threshold("threshold", self.threshold)?;
         if self.k == 0 {
             return Err(Error::Config("k must be at least 1".into()));
+        }
+        if let StoreSettings::Memory { max_entries: 0 }
+        | StoreSettings::Sqlite { max_entries: 0, .. } = self.store
+        {
+            return Err(Error::Config("store.max_entries must be at least 1".into()));
+        }
+        if self.allow_unguarded_hits && self.store_prompt_text {
+            return Err(Error::Config(
+                "allow_unguarded_hits only applies when store_prompt_text is false".into(),
+            ));
         }
         for (route, settings) in &self.routes {
             if let Some(threshold) = settings.threshold {
@@ -191,10 +244,36 @@ impl Settings {
         }
     }
 
-    /// Creates the store.
-    pub async fn store(&self) -> Result<Arc<dyn VectorStore>> {
+    /// Creates the store, for vectors of length `dim`.
+    pub async fn store(&self, dim: usize) -> Result<Arc<dyn VectorStore>> {
+        #[cfg(not(all(feature = "pgvector", feature = "redis", feature = "sqlite")))]
+        let missing = |kind| Err(Error::Config(format!("this build has no {kind} store")));
+        #[cfg(not(any(feature = "pgvector", feature = "redis")))]
+        let _ = dim;
+        let memory = |max_entries| MemoryStore::new().with_max_entries(max_entries);
         match &self.store {
-            StoreSettings::Memory => Ok(Arc::new(MemoryStore::new())),
+            StoreSettings::Memory { max_entries } => Ok(Arc::new(memory(*max_entries))),
+            #[cfg(feature = "sqlite")]
+            StoreSettings::Sqlite { path, max_entries } => {
+                let store = veracache_store::SqliteStore::open(path, memory(*max_entries));
+                Ok(Arc::new(store.await?))
+            }
+            #[cfg(not(feature = "sqlite"))]
+            StoreSettings::Sqlite { .. } => missing("sqlite"),
+            #[cfg(feature = "redis")]
+            StoreSettings::Redis { url } => {
+                let store = veracache_store::RedisStore::connect(&url.0, dim);
+                Ok(Arc::new(store.await?))
+            }
+            #[cfg(not(feature = "redis"))]
+            StoreSettings::Redis { .. } => missing("redis"),
+            #[cfg(feature = "pgvector")]
+            StoreSettings::Pgvector { url } => {
+                let store = veracache_store::PgvectorStore::connect(&url.0, dim);
+                Ok(Arc::new(store.await?))
+            }
+            #[cfg(not(feature = "pgvector"))]
+            StoreSettings::Pgvector { .. } => missing("pgvector"),
         }
     }
 
@@ -212,6 +291,8 @@ impl Settings {
                 0 => ContextMode::SingleTurn,
                 turns => ContextMode::LastNTurns(turns),
             },
+            store_text: self.store_prompt_text,
+            unguarded: self.allow_unguarded_hits,
         };
         let mut cache = Cache::new(
             Arc::new(CachedEmbedder::new(embedder, EMBEDDING_LRU)),
@@ -232,7 +313,9 @@ impl Settings {
     /// Creates the embedder and store, and composes a cache from them.
     pub async fn build(&self) -> Result<Cache> {
         self.validate()?;
-        self.compose(self.embedder()?, self.store().await?)
+        let embedder = self.embedder()?;
+        let store = self.store(embedder.dim()).await?;
+        self.compose(embedder, store)
     }
 }
 
@@ -261,7 +344,12 @@ mod tests {
         let settings = parse(json!({})).unwrap();
         assert_eq!(settings, Settings::default());
         assert_eq!(settings.threshold, 0.88);
-        assert_eq!(settings.store, StoreSettings::Memory);
+        assert_eq!(
+            settings.store,
+            StoreSettings::Memory {
+                max_entries: 100_000
+            }
+        );
         settings.validate().unwrap();
     }
 
@@ -272,6 +360,8 @@ mod tests {
             json!({"routes": {"m": {"guards": []}}}),
             json!({"embedder": {"kind": "local", "model": "x"}}),
             json!({"embedder": {"kind": "other"}}),
+            json!({"store": {"kind": "memory", "path": "x"}}),
+            json!({"store": {"kind": "sqlite"}}),
         ] {
             assert!(parse(value.clone()).is_err(), "{value}");
         }
@@ -283,6 +373,14 @@ mod tests {
             (json!({"threshold": 0}), "threshold must be above 0"),
             (json!({"threshold": 1.5}), "threshold must be above 0"),
             (json!({"k": 0}), "k must be at least 1"),
+            (
+                json!({"store": {"kind": "memory", "max_entries": 0}}),
+                "store.max_entries must be",
+            ),
+            (
+                json!({"allow_unguarded_hits": true}),
+                "only applies when store_prompt_text is false",
+            ),
             (
                 json!({"routes": {"m": {"threshold": 2}}}),
                 "routes.m.threshold must be",
@@ -321,9 +419,16 @@ mod tests {
 
     #[test]
     fn debug_output_hides_secrets() {
-        let settings = parse(json!({"embedder": {
-            "kind": "remote", "base_url": "http://x", "api_key": "hunter2", "model": "m", "dim": 2
-        }}));
+        let settings = parse(json!({
+            "embedder": {
+                "kind": "remote",
+                "base_url": "http://x",
+                "api_key": "hunter2",
+                "model": "m",
+                "dim": 2
+            },
+            "store": {"kind": "redis", "url": "redis://:hunter2@host"}
+        }));
         let debug = format!("{:?}", settings.unwrap());
         assert!(!debug.contains("hunter2"), "{debug}");
     }

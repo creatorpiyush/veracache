@@ -34,7 +34,7 @@ const PURGE_INTERVAL: Duration = Duration::from_secs(60);
 pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     start_logging(&config.log)?;
     let embedder = config.cache.embedder()?;
-    let store = config.cache.store().await?;
+    let store = config.cache.store(embedder.dim()).await?;
     let listen = config.listen;
     let upstream = config.upstream.base_url.clone();
     let app = Arc::new(App::new(config, embedder, store)?);

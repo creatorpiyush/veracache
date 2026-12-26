@@ -1,0 +1,34 @@
+# The proxy with Redis, so that several proxies can share one cache and it
+# survives restarts:
+#
+#   VERACACHE_ADMIN_TOKEN=change-me docker compose up --build
+#
+# Then point an OpenAI client at http://127.0.0.1:8080/v1.
+services:
+  veracache:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      VERACACHE_ADMIN_TOKEN: ${VERACACHE_ADMIN_TOKEN:?set a token for admin requests}
+      VERACACHE_UPSTREAM__BASE_URL: ${VERACACHE_UPSTREAM__BASE_URL:-https://api.openai.com/v1}
+      VERACACHE_CACHE__STORE__KIND: redis
+      VERACACHE_CACHE__STORE__URL: redis://redis:6379
+    volumes:
+      - models:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # No password, because only the proxy can reach it.
+  redis:
+    image: docker.io/library/redis:8
+    volumes:
+      - entries:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+
+volumes:
+  entries:
+  models:

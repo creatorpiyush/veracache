@@ -63,27 +63,60 @@ fn entry(id: u8, namespace: Namespace, embedding: Vec<f32>) -> CacheEntry {
     }
 }
 
+/// An entry with every field set, for checking that a store keeps them all.
+#[cfg(any(feature = "pgvector", feature = "redis", feature = "sqlite"))]
+pub fn full_entry(id: u8) -> CacheEntry {
+    use veracache_core::{Analyzed, LanguageCheck};
+    CacheEntry {
+        analyzed: Some(Analyzed {
+            text: "Q3 \u{0} \"naïve\" 日本".into(),
+            feature_version: 2,
+            numbers: vec!["q3".into()],
+            language: LanguageCheck::TooFewEnglishWords {
+                english: 1,
+                foreign: 2,
+                words: 3,
+            },
+            ..Analyzed::default()
+        }),
+        response: vec![0, 159, 146, 150, id],
+        response_meta: ResponseMeta {
+            model: "m".into(),
+            finish_reason: "stop".into(),
+            prompt_tokens: Some(7),
+            completion_tokens: None,
+        },
+        created_at: SystemTime::now(),
+        ttl: Some(Duration::MAX),
+        tags: vec![format!("tag, {id}"), "Ünï-{code}|*".into()],
+        version: Some("v1 (beta)".into()),
+        ..entry(id, NS_A, vec![0.6, -0.8])
+    }
+}
+
 /// Runs every check, giving each a fresh store from `make`.
-pub async fn run<S: VectorStore>(make: impl Fn(Clock) -> S) {
+pub async fn run<S: VectorStore>(make: impl AsyncFn(Clock) -> S) {
     let fresh = || TestClock::new().1;
 
-    exact_is_scoped_to_namespace(&make(fresh())).await;
-    upsert_replaces_by_key_hash(&make(fresh())).await;
-    search_is_scoped_ordered_and_limited(&make(fresh())).await;
-    search_rejects_dimension_mismatch(&make(fresh())).await;
+    exact_is_scoped_to_namespace(&make(fresh()).await).await;
+    upsert_replaces_by_key_hash(&make(fresh()).await).await;
+    search_is_scoped_ordered_and_limited(&make(fresh()).await).await;
+    search_rejects_dimension_mismatch(&make(fresh()).await).await;
     delete_by_each_field(&make).await;
-    empty_delete_filter_matches_nothing(&make(fresh())).await;
-    feedback_accumulates_by_level(&make(fresh())).await;
-    feedback_is_scoped_to_the_tenant(&make(fresh())).await;
+    empty_delete_filter_matches_nothing(&make(fresh()).await).await;
+    #[cfg(any(feature = "pgvector", feature = "redis", feature = "sqlite"))]
+    every_field_is_kept(&make(fresh()).await).await;
+    feedback_accumulates_by_level(&make(fresh()).await).await;
+    feedback_is_scoped_to_the_tenant(&make(fresh()).await).await;
 
     let (time, clock) = TestClock::new();
-    purge_removes_only_expired_entries(&make(clock), &time).await;
+    purge_removes_only_expired_entries(&make(clock).await, &time).await;
 
     let (time, clock) = TestClock::new();
-    expired_entries_are_never_returned(&make(clock), &time).await;
+    expired_entries_are_never_returned(&make(clock).await, &time).await;
 
     let (time, clock) = TestClock::new();
-    expired_entries_do_not_crowd_out_live_ones(&make(clock), &time).await;
+    expired_entries_do_not_crowd_out_live_ones(&make(clock).await, &time).await;
 }
 
 async fn expired_entries_do_not_crowd_out_live_ones(store: &impl VectorStore, time: &TestClock) {
@@ -100,6 +133,48 @@ async fn expired_entries_do_not_crowd_out_live_ones(store: &impl VectorStore, ti
     let found = store.search(&NS_A, &[1.0, 0.0], 5).await.unwrap();
     let ids: Vec<_> = found.iter().map(|c| c.entry.id.0).collect();
     assert_eq!(ids, [21, 22, 23, 24, 25]);
+}
+
+/// Checks two stores that share one server.
+#[cfg(any(feature = "pgvector", feature = "redis"))]
+pub async fn shared_by_two(first: &impl VectorStore, second: &impl VectorStore) {
+    let stored = full_entry(1);
+    first.upsert(stored.clone()).await.unwrap();
+    // Reports that arrive together all count.
+    let report = async |store: &dyn VectorStore| {
+        for _ in 0..20 {
+            let recorded = store.record_feedback(&TENANT, stored.id, WRONG).await;
+            assert!(recorded.unwrap());
+        }
+    };
+    tokio::join!(report(first), report(second));
+    let found = second.get_exact(&NS_A, &stored.key_hash).await.unwrap();
+    assert_eq!(found.unwrap().evidence[0].wrong, 40);
+}
+
+#[cfg(any(feature = "pgvector", feature = "redis", feature = "sqlite"))]
+async fn every_field_is_kept(store: &impl VectorStore) {
+    let stored = full_entry(1);
+    store.upsert(stored.clone()).await.unwrap();
+    let exact = store.get_exact(&NS_A, &stored.key_hash).await.unwrap();
+    assert_eq!(exact, Some(stored.clone()));
+    let found = store.search(&NS_A, &[0.6, -0.8], 1).await.unwrap();
+    assert_eq!(found[0].entry, stored);
+    assert!((found[0].score - 1.0).abs() < 1e-5, "{}", found[0].score);
+
+    for tag in ["tag, 9", "tag", "ünï-{code}|*", "*"] {
+        let filter = DeleteFilter {
+            tag: Some(tag.into()),
+            ..Default::default()
+        };
+        assert_eq!(store.delete(filter).await.unwrap(), 0, "{tag}");
+    }
+    let filter = DeleteFilter {
+        tag: stored.tags.last().cloned(),
+        version: stored.version,
+        ..Default::default()
+    };
+    assert_eq!(store.delete(filter).await.unwrap(), 1);
 }
 
 async fn exact_is_scoped_to_namespace(store: &impl VectorStore) {
@@ -159,7 +234,7 @@ async fn search_rejects_dimension_mismatch(store: &impl VectorStore) {
     assert!(store.search(&NS_A, &[1.0, 0.0, 0.0], 5).await.is_err());
 }
 
-async fn delete_by_each_field<S: VectorStore>(make: &impl Fn(Clock) -> S) {
+async fn delete_by_each_field<S: VectorStore>(make: &impl AsyncFn(Clock) -> S) {
     let tagged = |store_entry: &mut CacheEntry| {
         store_entry.tags = vec!["tag".into()];
         store_entry.version = Some("v1".into());
@@ -185,7 +260,7 @@ async fn delete_by_each_field<S: VectorStore>(make: &impl Fn(Clock) -> S) {
     ];
 
     for filter in filters {
-        let store = make(TestClock::new().1);
+        let store = make(TestClock::new().1).await;
         let kept = entry(1, NS_A, vec![1.0, 0.0]);
         let mut removed = entry(2, NS_B, vec![1.0, 0.0]);
         tagged(&mut removed);
@@ -206,7 +281,7 @@ async fn delete_by_each_field<S: VectorStore>(make: &impl Fn(Clock) -> S) {
         );
     }
 
-    let store = make(TestClock::new().1);
+    let store = make(TestClock::new().1).await;
     let mut both = entry(1, NS_A, vec![1.0, 0.0]);
     tagged(&mut both);
     store.upsert(both).await.unwrap();

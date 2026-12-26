@@ -5,7 +5,8 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 use veracache_core::{
-    CacheEntry, Candidate, DeleteFilter, EntryId, Error, Feedback, Namespace, Result, VectorStore,
+    CacheEntry, Candidate, DeleteFilter, EntryId, Error, Evidence, Feedback, Namespace, Result,
+    VectorStore,
 };
 
 /// Source of the current time. Tests inject one to control expiry.
@@ -164,7 +165,7 @@ impl Bucket {
 }
 
 // usearch never returns from `add` when a vector contains NaN.
-fn check_finite(vector: &[f32]) -> Result<()> {
+pub(crate) fn check_finite(vector: &[f32]) -> Result<()> {
     if vector.iter().all(|x| x.is_finite()) {
         Ok(())
     } else {
@@ -187,7 +188,7 @@ fn new_index(dimensions: usize, capacity: usize) -> Result<Index> {
     Ok(index)
 }
 
-fn scored(entry: &CacheEntry, vector: &[f32]) -> Option<Candidate> {
+pub(crate) fn scored(entry: &CacheEntry, vector: &[f32]) -> Option<Candidate> {
     let score: f32 = entry.embedding.iter().zip(vector).map(|(a, b)| a * b).sum();
     score.is_finite().then(|| Candidate {
         entry: entry.clone(),
@@ -201,12 +202,59 @@ struct State {
     ids: HashMap<EntryId, EntryKey>,
 }
 
+impl State {
+    fn entries(&self) -> impl Iterator<Item = &CacheEntry> {
+        self.namespaces.values().flat_map(|b| b.entries.values())
+    }
+
+    fn ids_where(&self, wanted: impl Fn(&CacheEntry) -> bool) -> Vec<EntryId> {
+        let wanted = self.entries().filter(|entry| wanted(entry));
+        wanted.map(|entry| entry.id).collect()
+    }
+
+    #[cfg(feature = "sqlite")]
+    fn get(&self, id: EntryId) -> Option<&CacheEntry> {
+        let (ns, key) = self.ids.get(&id)?;
+        self.namespaces.get(ns)?.entries.get(key)
+    }
+
+    fn remove(&mut self, ids: &[EntryId]) -> Result<u64> {
+        let mut removed = 0;
+        for id in ids {
+            let Some((ns, key)) = self.ids.remove(id) else {
+                continue;
+            };
+            let Some(bucket) = self.namespaces.get_mut(&ns) else {
+                continue;
+            };
+            removed += u64::from(bucket.remove(&key)?.is_some());
+            if bucket.entries.is_empty() {
+                self.namespaces.remove(&ns);
+            }
+        }
+        Ok(removed)
+    }
+
+    /// The entries to drop before adding one more, oldest first. Drops 1% at
+    /// once, so that a full store does not sort on every write.
+    fn overflow(&self, max_entries: usize) -> Vec<EntryId> {
+        if self.ids.len() < max_entries {
+            return Vec::new();
+        }
+        let mut entries: Vec<_> = self.entries().map(|e| (e.created_at, e.id)).collect();
+        entries.sort_unstable_by_key(|(created_at, _)| *created_at);
+        entries.truncate(self.ids.len() - max_entries + max_entries.div_ceil(100));
+        entries.into_iter().map(|(_, id)| id).collect()
+    }
+}
+
 /// An in-process vector store. Search is brute force within a small namespace
 /// and uses an HNSW index within a large one.
 pub struct MemoryStore {
     state: RwLock<State>,
     clock: Clock,
     index_threshold: usize,
+    max_entries: usize,
 }
 
 impl MemoryStore {
@@ -221,7 +269,15 @@ impl MemoryStore {
             state: RwLock::default(),
             clock,
             index_threshold: INDEX_THRESHOLD,
+            max_entries: usize::MAX,
         }
+    }
+
+    /// Limits the number of entries. Adding one to a full store drops the
+    /// oldest. There is no limit by default.
+    pub fn with_max_entries(mut self, max_entries: usize) -> Self {
+        self.max_entries = max_entries.max(1);
+        self
     }
 
     /// Sets the entries per namespace at which search moves to the index.
@@ -242,40 +298,16 @@ impl MemoryStore {
             .map_err(|_| Error::Store("lock poisoned".into()))
     }
 
-    fn remove_where(&self, remove: impl Fn(&CacheEntry) -> bool) -> Result<u64> {
-        let mut guard = self.write()?;
-        let State { namespaces, ids } = &mut *guard;
-        let mut removed = 0;
-        for bucket in namespaces.values_mut() {
-            let matched: Vec<_> = bucket
-                .entries
-                .iter()
-                .filter(|(_, entry)| remove(entry))
-                .map(|(key, entry)| (*key, entry.id))
-                .collect();
-            for (key, id) in matched {
-                bucket.remove(&key)?;
-                ids.remove(&id);
-                removed += 1;
-            }
-        }
-        namespaces.retain(|_, bucket| !bucket.entries.is_empty());
-        Ok(removed)
-    }
-}
-
-impl Default for MemoryStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[async_trait]
-impl VectorStore for MemoryStore {
-    async fn upsert(&self, entry: CacheEntry) -> Result<()> {
+    /// Adds an entry and returns the ids of those dropped to make room.
+    pub(crate) fn insert(&self, entry: CacheEntry) -> Result<Vec<EntryId>> {
         let mut state = self.write()?;
         let key = (entry.namespace, entry.key_hash);
         let id = entry.id;
+        let dropped = match state.ids.contains_key(&id) {
+            true => Vec::new(),
+            false => state.overflow(self.max_entries),
+        };
+        state.remove(&dropped)?;
 
         let bucket = state.namespaces.entry(entry.namespace).or_default();
         let replaced = bucket.insert(entry, self.index_threshold)?;
@@ -291,7 +323,46 @@ impl VectorStore for MemoryStore {
         {
             bucket.remove(&previous.1)?;
         }
-        Ok(())
+        Ok(dropped)
+    }
+
+    fn remove_where(&self, remove: impl Fn(&CacheEntry) -> bool) -> Result<u64> {
+        let mut state = self.write()?;
+        let ids = state.ids_where(remove);
+        state.remove(&ids)
+    }
+
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn ids_where(&self, wanted: impl Fn(&CacheEntry) -> bool) -> Result<Vec<EntryId>> {
+        Ok(self.read()?.ids_where(wanted))
+    }
+
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn remove(&self, ids: &[EntryId]) -> Result<u64> {
+        self.write()?.remove(ids)
+    }
+
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn evidence(&self, id: EntryId) -> Result<Option<Vec<Evidence>>> {
+        Ok(self.read()?.get(id).map(|entry| entry.evidence.clone()))
+    }
+
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn now(&self) -> SystemTime {
+        (self.clock)()
+    }
+}
+
+impl Default for MemoryStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl VectorStore for MemoryStore {
+    async fn upsert(&self, entry: CacheEntry) -> Result<()> {
+        self.insert(entry).map(|_| ())
     }
 
     async fn search(&self, ns: &Namespace, vector: &[f32], k: usize) -> Result<Vec<Candidate>> {
@@ -337,7 +408,7 @@ impl VectorStore for MemoryStore {
         let Some(entry) = entry else {
             return Ok(false);
         };
-        entry.record(fb);
+        Evidence::record(&mut entry.evidence, fb);
         Ok(true)
     }
 
@@ -351,7 +422,7 @@ fn store_error(error: impl std::fmt::Display) -> Error {
     Error::Store(error.to_string())
 }
 
-fn matches(filter: &DeleteFilter, entry: &CacheEntry) -> bool {
+pub(crate) fn matches(filter: &DeleteFilter, entry: &CacheEntry) -> bool {
     if *filter == DeleteFilter::default() {
         return false;
     }
@@ -424,13 +495,15 @@ mod tests {
 
     #[tokio::test]
     async fn passes_conformance_with_brute_force() {
-        crate::conformance::run(MemoryStore::with_clock).await;
+        crate::conformance::run(async |clock| MemoryStore::with_clock(clock)).await;
     }
 
     #[tokio::test]
     async fn passes_conformance_with_index() {
-        crate::conformance::run(|clock| MemoryStore::with_clock(clock).with_index_threshold(1))
-            .await;
+        crate::conformance::run(async |clock| {
+            MemoryStore::with_clock(clock).with_index_threshold(1)
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -620,6 +693,22 @@ mod tests {
         assert_eq!(store.get_exact(&NS, &[1; 32]).await.unwrap(), None);
         assert_eq!(store.get_exact(&other, &[2; 32]).await.unwrap(), None);
         assert!(store.get_exact(&other, &[3; 32]).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_full_store_drops_its_oldest_entries() {
+        let store = MemoryStore::new().with_max_entries(10);
+        for id in 1..=12u32 {
+            let mut item = entry(id, vector_for(id));
+            item.created_at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(id.into());
+            store.upsert(item.clone()).await.unwrap();
+            // Replacing an entry needs no room.
+            store.upsert(item).await.unwrap();
+        }
+        let kept = store.search(&NS, &vector_for(1), 100).await.unwrap();
+        let mut ids: Vec<_> = kept.iter().map(|c| c.entry.id.0).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (3..=12).collect::<Vec<_>>());
     }
 
     #[tokio::test]

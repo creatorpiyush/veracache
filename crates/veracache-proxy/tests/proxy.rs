@@ -16,7 +16,7 @@ use futures_util::{StreamExt, stream};
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use veracache::{Embedder, MemoryStore, Result, Secret};
+use veracache::{Embedder, Result, Secret, StoreSettings};
 use veracache_proxy::{App, Config, TenantMode, TenantSource, router};
 
 const FRANCE: &str = "what is the capital of France?";
@@ -195,7 +195,8 @@ impl Harness {
         let mut config = Config::default();
         config.upstream.base_url = format!("http://{address}/api/v1");
         change(&mut config);
-        let app = App::new(config, Arc::new(FakeEmbedder), Arc::new(MemoryStore::new())).unwrap();
+        let store = config.cache.store(FakeEmbedder.dim()).await.unwrap();
+        let app = App::new(config, Arc::new(FakeEmbedder), store).unwrap();
         let address = listen(router(Arc::new(app))).await;
         Self {
             upstream,
@@ -809,4 +810,47 @@ async fn metrics_count_every_result() {
         assert!(text.lines().any(|found| found == line), "{line}\n{text}");
     }
     assert!(text.contains("veracache_store_seconds_bucket"));
+}
+
+/// Runs one proxy per question, all with the same SQLite file, and returns
+/// each result and the file's final content.
+fn across_restarts(name: &str, store_prompt_text: bool, prompts: &[&str]) -> (Vec<String>, String) {
+    let file = format!("veracache-{}-{name}.db", std::process::id());
+    let path = std::env::temp_dir().join(file);
+    let mut results = Vec::new();
+    for prompt in prompts {
+        // Dropping the runtime stops the proxy, as a restart would.
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let proxy = Harness::with(|config| {
+                config.cache.store_prompt_text = store_prompt_text;
+                config.cache.store = StoreSettings::Sqlite {
+                    path: path.clone(),
+                    max_entries: 10,
+                };
+            });
+            results.push(result(proxy.await.ask(prompt)).await);
+        });
+    }
+    let mut content = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let file = format!("{}{suffix}", path.display());
+        content.extend(std::fs::read(&file).unwrap_or_default());
+        let _ = std::fs::remove_file(file);
+    }
+    (results, String::from_utf8_lossy(&content).into_owned())
+}
+
+#[test]
+fn a_sqlite_cache_survives_restarts() {
+    let (results, content) = across_restarts("text", true, &[FRANCE, FRANCE, PARAPHRASE, GERMANY]);
+    assert_eq!(results, ["MISS", "HIT", "HIT", "MISS"]);
+    assert!(content.contains(FRANCE));
+}
+
+#[test]
+fn no_text_mode_writes_no_prompt_and_only_matches_exactly() {
+    let (results, content) = across_restarts("no-text", false, &[FRANCE, FRANCE, PARAPHRASE]);
+    assert_eq!(results, ["MISS", "HIT", "MISS"]);
+    assert!(content.contains("answer 1"), "the file is readable");
+    assert!(!content.to_lowercase().contains("france"));
 }

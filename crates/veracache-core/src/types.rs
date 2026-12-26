@@ -3,6 +3,8 @@ use std::num::ParseIntError;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
+use serde::{Deserialize, Serialize};
+
 /// The isolation scope for cache entries. A hit never crosses a namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Namespace(pub [u8; 32]);
@@ -32,7 +34,7 @@ pub fn tenant_hash(tenant: &str) -> [u8; 32] {
 }
 
 /// A prompt plus the features guards compare, extracted once.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Analyzed {
     /// The prompt text.
     pub text: String,
@@ -58,7 +60,7 @@ pub struct Analyzed {
 ///
 /// Only [`LanguageCheck::Supported`] allows a semantic hit. Every other value,
 /// including the default, means exact matches only.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LanguageCheck {
     /// No language check ran. Fails closed.
     #[default]
@@ -135,7 +137,7 @@ impl fmt::Display for RejectReason {
 }
 
 /// Metadata about a cached upstream response.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseMeta {
     /// Model that produced the response.
     pub model: String,
@@ -148,7 +150,7 @@ pub struct ResponseMeta {
 }
 
 /// Feedback counts for one entry at one similarity level.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
     /// Similarity in hundredths, from [`Feedback::level`].
     pub level: u8,
@@ -156,6 +158,31 @@ pub struct Evidence {
     pub correct: u32,
     /// Reports that the response was wrong at this level.
     pub wrong: u32,
+}
+
+impl Evidence {
+    /// Adds one report to an entry's evidence, which stays sorted by level.
+    pub fn record(evidence: &mut Vec<Self>, feedback: Feedback) {
+        let level = feedback.level();
+        let index = match evidence.binary_search_by_key(&level, |e| e.level) {
+            Ok(index) => index,
+            Err(index) => {
+                let empty = Self {
+                    level,
+                    ..Self::default()
+                };
+                evidence.insert(index, empty);
+                index
+            }
+        };
+        let counts = &mut evidence[index];
+        let count = if feedback.correct {
+            &mut counts.correct
+        } else {
+            &mut counts.wrong
+        };
+        *count = count.saturating_add(1);
+    }
 }
 
 /// A stored prompt and response.
@@ -171,7 +198,7 @@ pub struct CacheEntry {
     pub key_hash: [u8; 32],
     /// Prompt text. Absent in no-text mode.
     pub prompt_text: Option<String>,
-    /// Extracted features. Absent in no-text mode.
+    /// Extracted features. In no-text mode, only the language check.
     pub analyzed: Option<Analyzed>,
     /// Normalized embedding vector.
     pub embedding: Vec<f32>,
@@ -192,29 +219,6 @@ pub struct CacheEntry {
 }
 
 impl CacheEntry {
-    /// Adds one report to this entry's evidence.
-    pub fn record(&mut self, feedback: Feedback) {
-        let level = feedback.level();
-        let index = match self.evidence.binary_search_by_key(&level, |e| e.level) {
-            Ok(index) => index,
-            Err(index) => {
-                let empty = Evidence {
-                    level,
-                    ..Evidence::default()
-                };
-                self.evidence.insert(index, empty);
-                index
-            }
-        };
-        let counts = &mut self.evidence[index];
-        let count = if feedback.correct {
-            &mut counts.correct
-        } else {
-            &mut counts.wrong
-        };
-        *count = count.saturating_add(1);
-    }
-
     /// Whether this entry's time to live has passed.
     pub fn is_expired(&self, now: SystemTime) -> bool {
         self.expires_at().is_some_and(|end| end <= now)
