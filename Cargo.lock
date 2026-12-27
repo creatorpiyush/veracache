@@ -4885,6 +4885,7 @@ dependencies = [
  "blake3",
  "figment",
  "futures-util",
+ "proptest",
  "reqwest",
  "serde",
  "serde_json",
