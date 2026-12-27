@@ -38,6 +38,13 @@ Generated from the commit messages by [git-cliff](https://git-cliff.org).
 - guard: Compare numbers with their units, as in 200mg and 800mg
 - guard: Notice numbers that trade places, as in 10 / 2 and 2 / 10
 - core: Compare what differs, not the text that two prompts share
+- store: Give up on Postgres when it does not answer
+- embed: Wait for another process that is downloading the model
+- embed: Never empty a file that is named like the lock
+- proxy: Name the address or file that stops the start
+- embed: Do no work for callers that gave up
+- embed: Let the model read at most eight texts at once
+- proxy: Keep a burst from holding up the callers after it
 
 ### Faster
 
