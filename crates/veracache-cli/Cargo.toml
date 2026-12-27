@@ -19,3 +19,8 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 veracache = { workspace = true, features = ["local", "pgvector", "redis", "sqlite"] }
 veracache-eval.workspace = true
 veracache-proxy.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process"] }
+wiremock.workspace = true
