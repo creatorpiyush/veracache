@@ -83,7 +83,7 @@ pub trait Reranker: Send + Sync {
 
 `search` takes a required `Namespace`, and no store method can search without one. That makes cross-namespace search unrepresentable at the API.
 
-`Analyzed` holds the prompt text and extracted features: numbers, dates, entities, negations, direction words, and quoted strings. It carries a feature version. Entries analyzed by an older version fail closed, then repopulate as misses.
+`Analyzed` holds the prompt text and extracted features: numbers (with their units and the words around them), dates, entities, negations, direction words, and quoted strings. It carries a feature version. Entries analyzed by an older version fail closed, then repopulate as misses.
 
 ## 4. Data model
 

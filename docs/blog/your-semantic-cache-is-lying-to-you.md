@@ -32,13 +32,13 @@ cargo run -p veracache-cli -- inspect --input log.jsonl --id 2
 
 ## "Just raise the threshold"
 
-This is the usual advice, so I measured it. I wrote 240 pairs of questions: half should share an answer, and half look alike but should not. Then I counted, at each threshold, how many of the served answers were wrong.
+This is the usual advice, so I measured it. I wrote 264 pairs of questions: half should share an answer, and half look alike but should not. Then I counted, at each threshold, how many of the served answers were wrong.
 
 | Threshold | Served answers that are wrong | Paraphrases still found |
 |---|---|---|
-| 0.88 | 41.9% | 92.5% |
-| 0.94 | 37.2% | 71.7% |
-| 0.98 | **44.6%** | 30.0% |
+| 0.88 | 42.8% | 93.2% |
+| 0.94 | 39.1% | 74.2% |
+| 0.98 | **47.1%** | 34.1% |
 
 `cargo run -p veracache-eval --example baseline`
 

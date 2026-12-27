@@ -1,8 +1,10 @@
 use veracache_core::{Analyzed, Guard, RejectReason, fold_variants};
 
+use crate::place::{Placed, join, split, traded, words_before};
 use crate::unit::units;
 
-/// Rejects a candidate whose numbers or units differ from the query's.
+/// Rejects a candidate whose numbers or units differ from the query's, or stand in
+/// each other's places.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NumberGuard;
 
@@ -12,16 +14,29 @@ impl Guard for NumberGuard {
     }
 
     fn check(&self, query: &Analyzed, candidate: &Analyzed) -> Result<(), RejectReason> {
-        let (a, b) = (&query.numbers, &candidate.numbers);
+        let [a, b] = [query, candidate].map(|side| {
+            let mut numbers = split(&side.numbers);
+            numbers.sort_by_key(sort_key);
+            numbers
+        });
         // "How many days until Christmas" is also asked as "how long until Christmas".
-        let left_out =
-            (a.is_empty() || b.is_empty()) && a.iter().chain(b).all(|item| units(item).is_some());
-        if left_out || a.len() == b.len() && a.iter().zip(b).all(|(a, b)| is_same(a, b)) {
-            Ok(())
-        } else {
-            Err(RejectReason::new(self.name(), "numbers or units differ"))
+        let is_unit = |number: &Placed| units(number.value).is_some();
+        if (a.is_empty() || b.is_empty()) && a.iter().chain(&b).all(is_unit) {
+            return Ok(());
         }
+        if a.len() != b.len() || !a.iter().zip(&b).all(|(a, b)| is_same(a.value, b.value)) {
+            return Err(RejectReason::new(self.name(), "numbers or units differ"));
+        }
+        if traded(&a, &b) {
+            return Err(RejectReason::new(self.name(), "numbers traded places"));
+        }
+        Ok(())
     }
+}
+
+/// "1 hour" is the same as "an hour", so both sort as "hour".
+fn sort_key<'a>(number: &Placed<'a>) -> &'a str {
+    number.value.strip_prefix("1 ").unwrap_or(number.value)
 }
 
 /// Whether two numbers are the same. The unit of "10k" is open, so it is the same
@@ -190,13 +205,23 @@ fn lowercase(word: &str) -> String {
 }
 
 /// Returns the words with special characters, such as `5²` and `1½`, as written and
-/// in order. [`extract_numbers`] reads the same text with plain characters, where
-/// `5²` is 52, so both are needed.
+/// in order, as one number. [`extract_numbers`] reads the same text with plain
+/// characters, where `5²` is 52, so both are needed.
 pub(crate) fn extract_special_words(text: &str) -> Option<String> {
     let special: Vec<&str> = words(text)
         .filter(|word| word.contains(is_special))
         .collect();
     (!special.is_empty()).then(|| special.join(" ").to_lowercase())
+}
+
+/// Whether the words ask for "the difference between" two things. A percentage or time
+/// difference can depend on their order.
+fn is_difference(words: &[&str]) -> bool {
+    let named = |word: &&str| matches!(*word, "difference" | "differences");
+    words
+        .iter()
+        .position(named)
+        .is_some_and(|i| words.get(i + 1) == Some(&"between") && (i == 0 || words[i - 1] == "the"))
 }
 
 /// What stands right before a word.
@@ -207,14 +232,15 @@ enum Before {
     Word,
 }
 
-/// Extracts numbers and units in a canonical form, sorted so equal multisets
-/// compare equal. A unit right after a number belongs to it, as in `5 mg`.
+/// Extracts numbers and units in a canonical form and in prompt order, each with the
+/// words around it. A unit right after a number belongs to it, as in `5 mg`.
 pub(crate) fn extract_numbers(text: &str) -> Vec<String> {
     let text = text.replace("per cent", "percent");
     let text = text.replace("Bps", "B/s").replace('/', " per ");
     let tokens: Vec<String> = words(&text).map(lowercase).collect();
 
     let mut numbers = Vec::new();
+    let mut gaps = vec![Vec::new()];
     let mut spelled = SpelledNumber::default();
     let mut before = Before::Word;
     for (i, token) in tokens.iter().enumerate() {
@@ -243,12 +269,39 @@ pub(crate) fn extract_numbers(text: &str) -> Vec<String> {
                 before = Before::Number;
             }
             spelled.finish(&mut numbers);
+            gaps.resize(numbers.len() + 1, Vec::new());
             before = push_word(token, before, &mut numbers);
+            if before == Before::Word && numbers.len() < gaps.len() {
+                gaps[numbers.len()].push(token.as_str());
+            }
         }
     }
     spelled.finish(&mut numbers);
-    numbers.sort();
-    numbers
+    gaps.resize(numbers.len() + 1, Vec::new());
+    sort_free_pairs(&mut numbers, &gaps);
+    join(&numbers, &gaps)
+}
+
+/// Sorts the numbers whose order means nothing, so "PS5 or PS4" is "PS4 or PS5".
+fn sort_free_pairs(numbers: &mut [String], gaps: &[Vec<&str>]) {
+    let is_plain = |number: &str| number.bytes().all(|b| b.is_ascii_digit());
+    let is_period = |name: &str| units(name).is_some() || matches!(name, "q1" | "q2" | "q3" | "q4");
+    // More numbers than two can belong together, as in "3 times 4 or 2 times 5".
+    let is_only_pair = numbers.len() == 2;
+    for i in 1..numbers.len() {
+        let (a, b) = (&numbers[i - 1], &numbers[i]);
+        let before = words_before(&gaps[i - 1]);
+        let is_free = match gaps[i].split_first() {
+            // "Q3 2024" is "2024 Q3", and "week 3" is "the third week".
+            None => is_period(a) && is_plain(b),
+            Some((&"or", name)) => is_only_pair && before.ends_with(name),
+            Some((&"and", name)) => is_only_pair && before.ends_with(name) && is_difference(before),
+            _ => false,
+        };
+        if is_free && b < a {
+            numbers.swap(i - 1, i);
+        }
+    }
 }
 
 /// Adds the numbers and units that a word stands for, and tells what it was.
@@ -354,8 +407,12 @@ mod tests {
     use super::*;
     use crate::{DateGuard, EnglishAnalyzer};
 
+    /// The numbers in a text, without the words around them.
     fn numbers(text: &str) -> Vec<String> {
-        extract_numbers(text)
+        let numbers = extract_numbers(text);
+        let mut values: Vec<String> = split(&numbers).iter().map(|n| n.value.to_owned()).collect();
+        values.sort();
+        values
     }
 
     #[test]
@@ -597,9 +654,218 @@ mod tests {
     }
 
     #[test]
-    fn multisets_compare_regardless_of_order() {
-        assert_eq!(numbers("2 then 10"), numbers("10 then 2"));
-        assert_ne!(numbers("2 and 2"), numbers("2"));
+    fn numbers_that_trade_places_are_a_difference() {
+        for (a, b) in [
+            ("10 divided by 2", "2 divided by 10"),
+            ("what is 10 minus 4", "what is 4 minus 10"),
+            ("what is 10 - 4", "what is 4 - 10"),
+            ("is 3/4 enough", "is 4/3 enough"),
+            ("2 to the power of 10", "10 to the power of 2"),
+            ("Python 3.11 to 3.12", "Python 3.12 to 3.11"),
+            (
+                "can 3 people sit in 5 chairs",
+                "can 5 people sit in 3 chairs",
+            ),
+            ("2 adults and 3 children", "3 adults and 2 children"),
+            ("5 out of 8 as a percentage", "8 out of 5 as a percentage"),
+            ("the log base 2 of 8", "the log base 8 of 2"),
+            ("if x = 10 and y = 2", "if x = 2 and y = 10"),
+            (
+                "is version 2 newer than version 3",
+                "is version 3 newer than version 2",
+            ),
+            ("is 5 a factor of 20", "is 20 a factor of 5"),
+            (
+                "Tom and Ann have 3 and 5 apples",
+                "Tom and Ann have 5 and 3 apples",
+            ),
+            ("2 plus 3 squared", "3 plus 2 squared"),
+            ("from 5 kg to 3 kg", "from 3 kg to 5 kg"),
+            ("mp3 to mp4", "mp4 to mp3"),
+            ("ten divided by two", "two divided by ten"),
+            ("the second of 3 parts", "the third of 2 parts"),
+            (
+                "how many feet are in a yard",
+                "how many yards are in a foot",
+            ),
+            ("the derivative of 2x - 5", "the derivative of 5 - 2x"),
+            (
+                "the increase between 50 and 80",
+                "the increase between 80 and 50",
+            ),
+            (
+                "is 3 times 4 or 2 times 5 more",
+                "is 3 times 2 or 4 times 5 more",
+            ),
+            ("walk 5 km or run 3 km", "walk 3 km or run 5 km"),
+            (
+                "the percentage difference between 50 and 80",
+                "the percentage difference between 80 and 50",
+            ),
+            (
+                "the difference between group 5 and team 3",
+                "the difference between group 3 and team 5",
+            ),
+            (
+                "the difference between 3 times 4 and 2 times 5",
+                "the difference between 3 times 2 and 4 times 5",
+            ),
+            (
+                "the difference between 3 and 5 times 2",
+                "the difference between 5 and 3 times 2",
+            ),
+            ("the difference of 10 and 2", "the difference of 2 and 10"),
+            ("Q3 - Q2 revenue", "Q2 - Q3 revenue"),
+            // 8 stays where it is, but 7 jumps over it.
+            ("add 7, 8, and also 9", "also 9, 8, 7"),
+        ] {
+            assert!(!agree(a, b), "{a} / {b}");
+        }
+        assert!(!agree("2 and 2", "2"));
+        // A "|" in the prompt is not the one that keeps a number and its words apart.
+        assert!(!agree("a|b|10|c", "a|b|20|c"));
+    }
+
+    #[test]
+    fn words_that_trade_places_are_a_difference() {
+        for (a, b) in [
+            (
+                "a room for 2 adults and 3 kids",
+                "a room for 2 kids and 3 adults",
+            ),
+            (
+                "feed 2 adults with 3 kids today",
+                "feed 2 kids with 3 adults today",
+            ),
+            (
+                "if x = 10 and y = 2, what is x",
+                "if y = 10 and x = 2, what is x",
+            ),
+            ("book 3, chapter 2", "chapter 3 of book 2"),
+            (
+                "800 mg in the morning and 400 mg at night",
+                "800 mg at night and 400 mg in the morning",
+            ),
+            (
+                "the maximum number of links in the pool should be 9 and the minimum 5",
+                "the minimum number of links in the pool should be 9 and the maximum 5",
+            ),
+            // Only one word shows the trade, because the others are new words.
+            (
+                "a room for 2 adults and 3 kids at the hotel",
+                "a room for 2 children and 3 adults at the hotel",
+            ),
+            (
+                "what if I subtract 5 from 10 and divide by 2",
+                "what if I take 5, subtract 10, and divide by 2",
+            ),
+        ] {
+            assert!(!agree(a, b), "{a} / {b}");
+        }
+    }
+
+    #[test]
+    fn other_words_around_the_same_numbers_are_fine() {
+        for (a, b) in [
+            ("drive 300 km at 100 km/h", "a 300 km drive at 100 km/h"),
+            (
+                "how do I split a bill of 120 between 4 people",
+                "how can a 120 bill be split by 4 people",
+            ),
+            (
+                "how many ways can 5 people sit in 8 chairs",
+                "in how many ways can 5 people sit on 8 chairs",
+            ),
+            (
+                "how old is someone in 2024 who was born in 1990",
+                "in 2024, how old is a person born in 1990",
+            ),
+            ("add 5 to 10 in Python", "in Python, add 5 to 10"),
+        ] {
+            assert!(agree(a, b), "{a} / {b}");
+        }
+    }
+
+    #[test]
+    fn many_moved_numbers_count_as_a_difference() {
+        let agree_on = |count: u32| {
+            let list: Vec<String> = (100..100 + count).map(|n| n.to_string()).collect();
+            let list = list.join(" ");
+            agree(
+                &format!("in 3 steps, add {list}"),
+                &format!("add {list} in 3 steps"),
+            )
+        };
+        assert!(agree_on(20));
+        assert!(!agree_on(200));
+    }
+
+    #[test]
+    fn numbers_that_keep_their_place_may_move() {
+        for (a, b) in [
+            (
+                "the top 5 scorers in 2018",
+                "in 2018, who were the top 5 scorers",
+            ),
+            ("the top 10 movies of 2023", "2023's top 10 movies"),
+            (
+                "a 3 bedroom flat for 4 people",
+                "for 4 people, a 3 bedroom flat",
+            ),
+            ("take 5 mg for 3 days", "for 3 days, take 5 mg"),
+            ("run 10 km in 50 minutes", "in 50 minutes, run 10 km"),
+            ("70 kg for a man of 180 cm", "a man of 180 cm at 70 kg"),
+            ("split 120 between 4 people", "how can 4 people split 120"),
+            (
+                "30 minutes a day for 2 weeks",
+                "for 2 weeks, 30 minutes a day",
+            ),
+            ("2 adults and 3 children", "3 children and 2 adults"),
+            ("chapter 3 of book 2", "book 2, chapter 3"),
+            (
+                "in 2024, how old is someone born in 1990",
+                "someone born in 1990 in 2024",
+            ),
+            ("2 sixes in 10 rolls", "in 10 rolls, 2 sixes"),
+            ("subtract 5 from 12", "from 12, subtract 5"),
+            ("Apple's revenue in Q3 2024", "Apple's 2024 Q3 revenue"),
+            ("give 5 apples to 3 kids", "give 3 kids 5 apples"),
+            (
+                "how many days are in a year",
+                "in a year, how many days are there",
+            ),
+            ("how many feet are in 1 mile", "how many feet are in a mile"),
+            (
+                "which is cheaper, 3 small pizzas or 2 large pizzas",
+                "which is cheaper, 2 large pizzas or 3 small pizzas",
+            ),
+            ("2 cats and 2 dogs", "2 dogs and 2 cats"),
+            ("2 cats, 5 birds, and 2 dogs", "2 dogs, 5 birds, and 2 cats"),
+        ] {
+            assert!(agree(a, b), "{a} / {b}");
+        }
+    }
+
+    #[test]
+    fn a_choice_has_no_order() {
+        for (a, b) in [
+            ("which is better, ps4 or ps5", "which is better, ps5 or ps4"),
+            ("water it daily or weekly", "water it weekly or daily"),
+            (
+                "the difference between GPT-4 and GPT-5",
+                "the difference between GPT-5 and GPT-4",
+            ),
+            (
+                "the difference between Python 3.11 and 3.12",
+                "the difference between Python 3.12 and 3.11",
+            ),
+            (
+                "differences between Windows 10 and Windows 11",
+                "differences between Windows 11 and Windows 10",
+            ),
+        ] {
+            assert!(agree(a, b), "{a} / {b}");
+        }
     }
 
     #[test]
@@ -627,11 +893,6 @@ mod tests {
             prop_assert_eq!(numbers(&with_comma), [n.to_string()]);
         }
 
-        #[test]
-        fn order_does_not_matter(a in 0u32..1_000, b in 0u32..1_000) {
-            prop_assert_eq!(numbers(&format!("{a} {b}")), numbers(&format!("{b} {a}")));
-        }
-
         // The promise of this guard: 200mg never gets the answer about 800mg.
         #[test]
         fn no_changed_digit_goes_unnoticed(
@@ -650,6 +911,19 @@ mod tests {
             let [a, b] = [&text, &changed].map(|text| EnglishAnalyzer.analyze(text).unwrap());
             let noticed = NumberGuard.check(&a, &b).is_err() || DateGuard.check(&a, &b).is_err();
             prop_assert!(noticed, "{text:?} / {changed:?}");
+        }
+
+        // The other promise: "10 divided by 2" never gets the answer to "2 divided by 10".
+        #[test]
+        fn no_swapped_numbers_go_unnoticed(
+            [left, middle, right] in prop::array::uniform3("([a-c]{1,2} |in |of |and |[0-9] ){0,3}"),
+            a in 2u8..100,
+            step in 1u8..98,
+            unit in "(mg|x|th|k)?",
+        ) {
+            let b = (a - 2 + step) % 98 + 2;
+            let text = |a, b| format!("{left}{a}{unit} {middle}{b}{unit} {right}");
+            prop_assert!(!agree(&text(a, b), &text(b, a)), "{:?}", text(a, b));
         }
 
         #[test]
