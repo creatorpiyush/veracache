@@ -371,7 +371,7 @@ mod tests {
     use super::*;
     use crate::conformance;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs Docker"]
     async fn passes_conformance() {
         let container = GenericImage::new("redis", "8")
@@ -394,5 +394,10 @@ mod tests {
         let connect = || RedisStore::connect(&url, 2);
         let (first, second) = tokio::join!(connect(), connect());
         conformance::shared_by_two(&first.unwrap(), &second.unwrap()).await;
+
+        let link = conformance::Link::to(port).await;
+        let url = format!("redis://127.0.0.1:{}", link.port);
+        let store = RedisStore::connect(&url, 2).await.unwrap();
+        conformance::outlasts_a_broken_network(&store, &link).await;
     }
 }

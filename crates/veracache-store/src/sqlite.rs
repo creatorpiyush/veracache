@@ -222,6 +222,7 @@ impl VectorStore for SqliteStore {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
@@ -254,7 +255,7 @@ mod tests {
         SqliteStore::open(&file.0, MemoryStore::new()).await
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn passes_conformance() {
         let files = std::sync::Mutex::new(Vec::new());
         conformance::run(async |clock| {
@@ -309,6 +310,73 @@ mod tests {
         }
         let store = open(&file).await.unwrap();
         assert_eq!(store.memory.ids_where(|_| true).unwrap().len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn parallel_writes_leave_the_file_and_memory_equal() {
+        let file = TempFile::new();
+        let store = Arc::new(open(&file).await.unwrap());
+        let stored = conformance::full_entry(1);
+        for round in 0..50 {
+            let writers = (0..8).map(|writer| {
+                let (store, mut entry) = (store.clone(), stored.clone());
+                entry.response = vec![round, writer];
+                tokio::spawn(async move { store.upsert(entry).await })
+            });
+            for writer in writers.collect::<Vec<_>>() {
+                writer.await.unwrap().unwrap();
+            }
+            let in_memory = store.get_exact(&stored.namespace, &stored.key_hash).await;
+            let mut connection = store.connection.lock().await;
+            let in_file = sqlx::query("SELECT response FROM entries");
+            let in_file = in_file.fetch_one(&mut *connection).await.unwrap();
+            assert_eq!(
+                in_file.get::<Vec<u8>, _>(0),
+                in_memory.unwrap().unwrap().response
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_changes_neither_the_file_nor_memory() {
+        let file = TempFile::new();
+        let (kept, refused) = (conformance::full_entry(1), conformance::full_entry(2));
+        let holds = async |store: &SqliteStore, entry: &CacheEntry| {
+            let found = store.get_exact(&entry.namespace, &entry.key_hash).await;
+            found.unwrap().is_some()
+        };
+        {
+            let store = open(&file).await.unwrap();
+            store.upsert(kept.clone()).await.unwrap();
+            // Every write now fails, as on a full disk.
+            let read_only = async |statement: &'static str| {
+                let mut connection = store.connection.lock().await;
+                let done = sqlx::query(statement).execute(&mut *connection).await;
+                done.unwrap();
+            };
+            read_only("PRAGMA query_only = ON").await;
+            assert!(store.upsert(refused.clone()).await.is_err());
+            let everything = DeleteFilter {
+                namespace: Some(kept.namespace),
+                ..DeleteFilter::default()
+            };
+            assert!(store.delete(everything).await.is_err());
+            assert!(holds(&store, &kept).await && !holds(&store, &refused).await);
+
+            read_only("PRAGMA query_only = OFF").await;
+            store.upsert(refused.clone()).await.unwrap();
+        }
+        let store = open(&file).await.unwrap();
+        assert!(holds(&store, &kept).await && holds(&store, &refused).await);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_a_database_is_refused_and_left_alone() {
+        let file = TempFile::new();
+        let notes = "something else ".repeat(500);
+        std::fs::write(&file.0, &notes).unwrap();
+        assert!(open(&file).await.is_err());
+        assert_eq!(std::fs::read_to_string(&file.0).unwrap(), notes);
     }
 
     #[tokio::test]

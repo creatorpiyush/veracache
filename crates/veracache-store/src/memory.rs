@@ -497,12 +497,12 @@ mod tests {
         found.first().map(|candidate| candidate.entry.id.0)
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn passes_conformance_with_brute_force() {
         crate::conformance::run(async |clock| MemoryStore::with_clock(clock)).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn passes_conformance_with_index() {
         crate::conformance::run(async |clock| {
             MemoryStore::with_clock(clock).with_index_threshold(1)
@@ -770,6 +770,28 @@ mod tests {
         for id in [0, count / 2, count - 1] {
             assert_eq!(top_id(&store, &vector_for(id)).await, Some(id.into()));
         }
+    }
+
+    #[tokio::test]
+    async fn replaced_and_deleted_entries_free_their_memory() {
+        let store = filled(4, 10).await;
+        for round in 0..50 {
+            for id in 0..10 {
+                let vector = vector_for(id + round);
+                store.upsert(entry(id, vector)).await.unwrap();
+            }
+            store.remove_where(|entry| entry.id.0 < 3).unwrap();
+        }
+        let state = store.read().unwrap();
+        let bucket = &state.namespaces[&NS];
+        assert_eq!(bucket.index.as_ref().unwrap().size(), 7);
+        let sizes = [
+            bucket.entries.len(),
+            bucket.slots.len(),
+            bucket.keys.len(),
+            state.ids.len(),
+        ];
+        assert_eq!(sizes, [7; 4]);
     }
 
     #[tokio::test]
