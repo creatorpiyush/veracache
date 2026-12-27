@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -12,16 +13,29 @@ pub struct LocalEmbedder {
 
 impl LocalEmbedder {
     /// Loads the model from `cache_dir`, downloading it first if absent. A
-    /// directory that already holds the model needs no network.
+    /// directory that already holds the model needs no network. Waits while
+    /// another process does the same with this directory.
     pub fn new(cache_dir: impl Into<PathBuf>) -> Result<Self> {
+        let cache_dir = cache_dir.into();
+        let _lock = lock(&cache_dir);
         let options = TextInitOptions::new(EmbeddingModel::BGESmallENV15)
-            .with_cache_dir(cache_dir.into())
+            .with_cache_dir(cache_dir)
             .with_show_download_progress(false);
         let model = TextEmbedding::try_new(options).map_err(embed_error)?;
         Ok(Self {
             model: Arc::new(Mutex::new(model)),
         })
     }
+}
+
+/// Keeps a second process from downloading into `cache_dir` at the same time,
+/// which would fail after a few seconds. Returns `None` if the directory cannot
+/// be written to, because then nothing is downloaded into it either.
+fn lock(cache_dir: &Path) -> Option<File> {
+    std::fs::create_dir_all(cache_dir).ok()?;
+    let file = File::create(cache_dir.join(".lock")).ok()?;
+    file.lock().ok()?;
+    Some(file)
 }
 
 #[async_trait]
