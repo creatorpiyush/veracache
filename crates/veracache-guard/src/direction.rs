@@ -184,6 +184,13 @@ mod tests {
         assert!(check("Python vs Java", "Python vs Java").is_ok());
     }
 
+    // This refuses good matches too, such as "to stop" and "to close" an account.
+    #[test]
+    fn verbs_after_to_count_as_endpoints() {
+        assert!(check("how to lose weight fast", "how to gain weight fast").is_err());
+        assert!(check("how to open an account", "how to close an account").is_err());
+    }
+
     #[test]
     fn articles_are_skipped_after_prepositions() {
         assert_eq!(extract_directions("from the US"), ["from:us"]);
