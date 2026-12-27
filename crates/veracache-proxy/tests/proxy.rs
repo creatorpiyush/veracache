@@ -35,11 +35,13 @@ enum State {
     Works,
     Fails,
     Hangs,
+    /// Takes 20 ms for each call, one after the other.
+    Slow,
 }
 
 /// Lets a test break a dependency, and repair it, while the proxy runs.
 #[derive(Clone, Default)]
-struct Health(Arc<Mutex<State>>);
+struct Health(Arc<Mutex<State>>, Arc<tokio::sync::Mutex<()>>);
 
 impl Health {
     fn set(&self, state: State) {
@@ -52,6 +54,11 @@ impl Health {
             State::Works => Ok(()),
             State::Fails => Err(Error::Store("it is down".into())),
             State::Hangs => std::future::pending().await,
+            State::Slow => {
+                let _turn = self.1.lock().await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Ok(())
+            }
         }
     }
 }
@@ -1082,6 +1089,21 @@ async fn a_broken_model_costs_misses_but_no_answers() {
         proxy.embedder.set(State::Works);
         assert_eq!(result(proxy.ask(PARAPHRASE)).await, "HIT", "{state:?}");
     }
+}
+
+// An answer whose lookup timed out still needs the model to be stored.
+#[tokio::test]
+async fn a_burst_does_not_hold_up_the_callers_after_it() {
+    let proxy = Harness::with(|config| config.policy.lookup_timeout_ms = 500).await;
+    assert_eq!(result(proxy.ask(FRANCE)).await, "MISS");
+
+    proxy.embedder.set(State::Slow);
+    let questions = (0..100).map(|n| format!("what is the answer to question number {n}?"));
+    let burst = questions.map(|question| result(proxy.ask(&question)));
+    let results = futures_util::future::join_all(burst).await;
+    assert!(results.iter().all(|result| result == "MISS"));
+
+    assert_eq!(result(proxy.ask(PARAPHRASE)).await, "HIT");
 }
 
 #[tokio::test]

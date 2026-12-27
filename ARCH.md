@@ -204,7 +204,7 @@ client ──► axum handler ──► parse ──► Cache::lookup
 - **Size limit**: past `max_entry_bytes` the buffer drops and streaming continues.
 - **Tenant resolution** runs before cache access, from the configured source. The default is a hash of every credential header the caller sent. A caller with none is not cached. A client's tenant header is trusted only behind a trusted gateway.
 - **Feedback** is scoped by `tenant_hash`: an id from another tenant is not found.
-- **Lookup deadline**: a lookup slower than `lookup_timeout_ms` is a miss, so a slow store or embedder cannot stall a request.
+- **Lookup deadline**: a lookup slower than `lookup_timeout_ms` is a miss, so a slow store or embedder cannot stall a request. It also leaves the local model's queue. Its answer can still be stored, but only eight such answers at a time, so that a burst does not hold up the lookups after it.
 - **Startup validation** rejects unsafe configs instead of warning: multi-tenant mode with no tenant source, or admin endpoints off loopback with no token.
 
 ## 10. Bindings
