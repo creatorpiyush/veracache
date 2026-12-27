@@ -3,8 +3,14 @@
 
 #![cfg(feature = "local")]
 
+use std::fs::File;
+use std::path::Path;
+use std::time::Duration;
+
 use veracache_core::Embedder;
 use veracache_embed::LocalEmbedder;
+
+const CACHE_DIR: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/fastembed");
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
@@ -13,8 +19,7 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 #[tokio::test]
 #[ignore = "downloads the model"]
 async fn paraphrases_score_higher_than_unrelated_text() {
-    let cache_dir = concat!(env!("CARGO_TARGET_TMPDIR"), "/fastembed");
-    let embedder = LocalEmbedder::new(cache_dir).unwrap();
+    let embedder = LocalEmbedder::new(CACHE_DIR).unwrap();
 
     let texts = [
         "what is the capital of France?",
@@ -34,8 +39,7 @@ async fn paraphrases_score_higher_than_unrelated_text() {
 #[tokio::test]
 #[ignore = "downloads the model"]
 async fn reports_its_model_and_handles_empty_input() {
-    let cache_dir = concat!(env!("CARGO_TARGET_TMPDIR"), "/fastembed");
-    let embedder = LocalEmbedder::new(cache_dir).unwrap();
+    let embedder = LocalEmbedder::new(CACHE_DIR).unwrap();
 
     assert_eq!(embedder.id(), "bge-small-en-v1.5");
     assert_eq!(embedder.dim(), 384);
@@ -45,12 +49,25 @@ async fn reports_its_model_and_handles_empty_input() {
 #[tokio::test]
 #[ignore = "downloads the model"]
 async fn identical_text_gives_identical_vectors() {
-    let cache_dir = concat!(env!("CARGO_TARGET_TMPDIR"), "/fastembed");
-    let embedder = LocalEmbedder::new(cache_dir).unwrap();
+    let embedder = LocalEmbedder::new(CACHE_DIR).unwrap();
     let text = ["same text".to_string()];
 
     let first = embedder.embed(&text).await.unwrap();
     let second = embedder.embed(&text).await.unwrap();
 
     assert_eq!(first, second);
+}
+
+/// Two downloads into one folder at the same time would fail.
+#[test]
+#[ignore = "downloads the model"]
+fn loading_waits_while_another_process_loads() {
+    drop(LocalEmbedder::new(CACHE_DIR).unwrap());
+    let other = File::create(Path::new(CACHE_DIR).join(".lock")).unwrap();
+    other.lock().unwrap();
+    let load = std::thread::spawn(|| LocalEmbedder::new(CACHE_DIR).map(drop));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!load.is_finished(), "loading takes far less than 2 s");
+    other.unlock().unwrap();
+    load.join().unwrap().unwrap();
 }
