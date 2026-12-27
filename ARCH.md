@@ -249,6 +249,7 @@ Each lookup opens a `tracing` span with its candidates, scores, thresholds, reje
 | Embedder down | Miss; upstream serves |
 | Store read error | Miss; upstream serves |
 | Store write error | Response returned; counted |
+| Redis or Postgres does not answer | The call fails after 5 s, so a miss; the proxy stops waiting sooner |
 | Upstream error | Passed to the client; not cached |
 | Stream cut before `[DONE]` | Not cached |
 | Unsafe proxy config | Refuse to start |
