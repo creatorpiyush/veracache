@@ -237,6 +237,8 @@ log ──► embed once ──► replay per threshold ──► decision recor
 
 Golden similarities, of whole prompts and of their passages, are precomputed per embedder id and committed, so CI needs no model.
 
+`eval/public.py` runs the same code on public questions that no guard was tuned on. It downloads them, so it does not run in CI.
+
 ## 12. Observability
 
 Each lookup opens a `tracing` span with its candidates, scores, thresholds, reject reasons, and final decision. The same structured decision record feeds logs, `veracache inspect`, and eval, so there is one definition of what happened.

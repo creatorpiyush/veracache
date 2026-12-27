@@ -2,14 +2,19 @@
 //!
 //! Run with `cargo run -p veracache-eval --example guarded`. It uses the
 //! tuning split at 0.90. Pass `held_out` only for the final measurement, and
-//! a threshold as the second argument to change it.
+//! a threshold as the second argument to change it. The third argument is the
+//! path of another file of pairs that `score_golden` has scored.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use veracache::{EnglishAnalyzer, default_guards};
 use veracache_eval::{Counts, Label, LoadError, Split, load_pairs, load_scores, serves};
 
-const DATASETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../eval/datasets");
+const GOLDEN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../eval/datasets/golden.jsonl"
+);
 const EMBEDDER: &str = "bge-small-en-v1.5";
 
 fn percent(rate: Option<f32>) -> String {
@@ -37,8 +42,10 @@ fn main() -> Result<(), LoadError> {
 
     let threshold: f32 = std::env::args().nth(2).map_or(Ok(0.90), |t| t.parse())?;
 
-    let pairs = load_pairs(format!("{DATASETS}/golden.jsonl"))?;
-    let scores = load_scores(format!("{DATASETS}/golden.scores.{EMBEDDER}.jsonl"), &pairs)?;
+    let path = PathBuf::from(std::env::args().nth(3).unwrap_or(GOLDEN.into()));
+    let pairs = load_pairs(&path)?;
+    let scores = path.with_extension(format!("scores.{EMBEDDER}.jsonl"));
+    let scores = load_scores(scores, &pairs)?;
     let guards = default_guards();
 
     let mut categories: BTreeMap<&str, (Counts, Counts)> = BTreeMap::new();
