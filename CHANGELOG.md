@@ -2,7 +2,7 @@
 
 Generated from the commit messages by [git-cliff](https://git-cliff.org).
 
-## 0.1.0 (2026-12-26)
+## 0.1.0 (2026-12-27)
 
 ### Added
 
@@ -36,6 +36,7 @@ Generated from the commit messages by [git-cliff](https://git-cliff.org).
 - guard: Reject to and from the same place
 - Never mix up 5² and 52, or x² and x³
 - guard: Compare numbers with their units, as in 200mg and 800mg
+- guard: Notice numbers that trade places, as in 10 / 2 and 2 / 10
 
 ### Faster
 
