@@ -20,7 +20,7 @@ use reqwest::Url;
 use reqwest::redirect;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use veracache::{
     Cache, CacheRequest, DeleteFilter, Embedder, EntryId, Error, Feedback, Hit, LookupOptions,
     Result, SetOptions, VectorStore,
@@ -50,12 +50,18 @@ const MAX_REQUEST_BYTES: usize = 64 << 20;
 /// in the background.
 const STORE_GRACE: Duration = Duration::from_millis(20);
 
+/// How many answers may be stored at once whose lookup timed out. Storing them
+/// needs the same model that was too slow, so a burst of them would hold up the
+/// next lookups. The others are not stored.
+const LATE_STORES: usize = 8;
+
 /// The proxy's state.
 pub struct App {
     config: Config,
     cache: Cache,
     client: reqwest::Client,
     metrics: Arc<Metrics>,
+    late_stores: Semaphore,
     /// Replaces `/v1` in a request path.
     api_root: String,
     /// Scheme and host for every other path.
@@ -97,6 +103,7 @@ impl App {
             cache,
             client,
             metrics,
+            late_stores: Semaphore::new(LATE_STORES),
         })
     }
 
@@ -282,13 +289,20 @@ impl Controls {
     }
 }
 
-/// A miss: everything needed to store its response later.
+/// Why a lookup gave no answer.
+#[derive(Default)]
+struct Miss {
+    near_misses: Vec<Hit>,
+    timed_out: bool,
+}
+
+/// Everything needed to store the response to a miss later.
 struct Pending {
     app: Arc<App>,
     tenant: String,
     request: Parsed,
     options: SetOptions,
-    near_misses: Vec<Hit>,
+    miss: Miss,
 }
 
 impl Pending {
@@ -299,7 +313,7 @@ impl Pending {
     /// Reports whether each near miss would have given this answer. Another
     /// wording counts as wrong, because nothing here can tell that it is not.
     async fn learn(&self, response: &Value) {
-        for near in &self.near_misses {
+        for near in &self.miss.near_misses {
             let stored = &near.entry.response;
             let feedback = Feedback {
                 correct: openai::same_answer(self.request.endpoint, stored, response),
@@ -333,6 +347,15 @@ impl Pending {
                 tracing::debug!("not stored: not a complete answer");
                 return;
             };
+            // Held until the answer is stored.
+            let slot = self
+                .miss
+                .timed_out
+                .then(|| self.app.late_stores.try_acquire());
+            if let Some(Err(_)) = slot {
+                tracing::debug!("not stored: too many lookups timed out");
+                return;
+            }
             self.learn(&response).await;
             let body = if streamed {
                 response.to_string().into_bytes()
@@ -413,7 +436,7 @@ async fn complete(app: Arc<App>, endpoint: Endpoint, request: Request) -> Respon
         }
         Ok((tenant, request)) => match app.lookup(&tenant, &request, &controls).await {
             Ok(hit) => hit,
-            Err(near_misses) => {
+            Err(miss) => {
                 app.metrics.served(Served::Miss);
                 let policy = &app.config.policy;
                 let longest = Duration::from_secs(policy.ttl_secs);
@@ -428,7 +451,7 @@ async fn complete(app: Arc<App>, endpoint: Endpoint, request: Request) -> Respon
                         tags: controls.tags,
                         version,
                     },
-                    near_misses,
+                    miss,
                 };
                 // A zero TTL asks not to store.
                 let pending = (!ttl.is_zero()).then_some(pending);
@@ -479,13 +502,13 @@ impl App {
         Ok((tenant, request))
     }
 
-    /// Answers from the cache. `Err` is a miss, with its near misses.
+    /// Answers from the cache.
     async fn lookup(
         &self,
         tenant: &str,
         request: &Parsed,
         controls: &Controls,
-    ) -> std::result::Result<Response, Vec<Hit>> {
+    ) -> std::result::Result<Response, Miss> {
         let started = Instant::now();
         let key = cache_request(&self.config, tenant, request);
         let decide = self.cache.decide_with(&key, controls.lookup);
@@ -493,14 +516,20 @@ impl App {
         let Ok(lookup) = tokio::time::timeout(limit, decide).await else {
             tracing::warn!("lookup timed out, served as a miss");
             self.metrics.timed_out();
-            return Err(Vec::new());
+            return Err(Miss {
+                timed_out: true,
+                ..Miss::default()
+            });
         };
         self.metrics.looked_up(&lookup.decision, started.elapsed());
         if let veracache::Outcome::Failed(error) = &lookup.decision.outcome {
             tracing::warn!(error, "lookup failed, served as a miss");
         }
-        let hit = lookup.hit.ok_or(lookup.near_misses)?;
-        let response = serve_hit(request, &hit).ok_or_else(Vec::new)?;
+        let hit = lookup.hit.ok_or(Miss {
+            near_misses: lookup.near_misses,
+            timed_out: false,
+        })?;
+        let response = serve_hit(request, &hit).ok_or_else(Miss::default)?;
         self.metrics.served(if hit.exact {
             Served::ExactHit
         } else {
