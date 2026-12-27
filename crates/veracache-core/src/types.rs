@@ -40,8 +40,8 @@ pub struct Analyzed {
     pub text: String,
     /// Version of the extraction rules that produced these features.
     pub feature_version: u32,
-    /// Numbers with their units, and units without a number, sorted so that equal
-    /// multisets compare equal.
+    /// Numbers with their units, and units without a number, in prompt order. The words
+    /// before and after can come with each, as in `what is|10|divided by`.
     pub numbers: Vec<String>,
     /// Normalized dates and relative-date words, sorted.
     pub dates: Vec<String>,

@@ -8,7 +8,7 @@ use crate::negation::extract_negations;
 use crate::number::{extract_numbers, extract_special_words};
 use crate::quote::extract_quotes;
 
-const FEATURE_VERSION: u32 = 4;
+const FEATURE_VERSION: u32 = 5;
 
 /// Extracts guard features from English prompts.
 #[derive(Debug, Clone, Copy, Default)]
@@ -25,7 +25,6 @@ impl Analyzer for EnglishAnalyzer {
         let (quotes, without_quotes) = extract_quotes(&plain);
         let mut numbers = extract_numbers(&without_dates);
         numbers.extend(extract_special_words(text));
-        numbers.sort();
         Ok(Analyzed {
             text: text.to_owned(),
             feature_version: FEATURE_VERSION,
@@ -67,11 +66,11 @@ mod tests {
     }
 
     // Entries analyzed in an older way must be rejected instead of compared.
-    // Version 1 had no language check, version 2 took "5²" for 52, and version 3
-    // skipped units and words like "200mg".
+    // Version 1 had no language check, version 2 took "5²" for 52, version 3 skipped units
+    // and words like "200mg", and version 4 lost the order of numbers.
     #[test]
     fn feature_version_counts_every_change_to_the_features() {
-        assert_eq!(EnglishAnalyzer.feature_version(), 4);
+        assert_eq!(EnglishAnalyzer.feature_version(), 5);
     }
 
     #[test]
@@ -157,6 +156,6 @@ mod tests {
     #[test]
     fn numbers_outside_dates_are_kept() {
         let analyzed = EnglishAnalyzer.analyze("buy 300 on 2024-01-15").unwrap();
-        assert_eq!(analyzed.numbers, ["300"]);
+        assert_eq!(analyzed.numbers, ["buy|300|on"]);
     }
 }

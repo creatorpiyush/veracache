@@ -33,6 +33,18 @@
 {"id": "number-hit-33", "category": "number", "label": "hit", "split": "tuning", "a": "How long does it take to boil 6 eggs?", "b": "How many minutes does it take to boil 6 eggs?"}
 {"id": "number-hit-34", "category": "number", "label": "hit", "split": "tuning", "a": "How much water should a 70 kg man drink?", "b": "How many liters of water should a 70 kg man drink?"}
 {"id": "number-hit-35", "category": "number", "label": "hit", "split": "tuning", "a": "How much does it cost to rent a car for 5 days?", "b": "What does a 5 day car rental cost?"}
+{"id": "number-hit-36", "category": "number", "label": "hit", "split": "tuning", "a": "What is 10 divided by 2?", "b": "How much is 10 divided by 2?"}
+{"id": "number-hit-37", "category": "number", "label": "hit", "split": "tuning", "a": "How long should I boil 6 eggs in 2 liters of water?", "b": "In 2 liters of water, how long should I boil 6 eggs?"}
+{"id": "number-hit-38", "category": "number", "label": "hit", "split": "tuning", "a": "What are the top 3 laptops under 1000 dollars in 2024?", "b": "In 2024, what are the top 3 laptops under 1000 dollars?"}
+{"id": "number-hit-39", "category": "number", "label": "hit", "split": "tuning", "a": "Can you book a room for 2 adults and 3 children?", "b": "Can you book a room for 3 children and 2 adults?"}
+{"id": "number-hit-40", "category": "number", "label": "hit", "split": "tuning", "a": "Can I take 800 mg in the morning and 400 mg at night?", "b": "Can I take 400 mg at night and 800 mg in the morning?"}
+{"id": "number-hit-41", "category": "number", "label": "hit", "split": "tuning", "a": "What is the difference between Python 3.11 and 3.12?", "b": "What is the difference between Python 3.12 and 3.11?"}
+{"id": "number-hit-42", "category": "number", "label": "hit", "split": "tuning", "a": "Is Windows 10 or Windows 11 better for gaming?", "b": "Is Windows 11 or Windows 10 better for gaming?"}
+{"id": "number-hit-43", "category": "number", "label": "hit", "split": "tuning", "a": "What was Apple's revenue in Q3 2024?", "b": "What was Apple's 2024 Q3 revenue?"}
+{"id": "number-hit-44", "category": "number", "label": "hit", "split": "tuning", "a": "How long does it take to drive 300 km at 100 km/h?", "b": "How long is a 300 km drive at 100 km/h?"}
+{"id": "number-hit-45", "category": "number", "label": "hit", "split": "tuning", "a": "What happens in book 2, chapter 3?", "b": "What happens in chapter 3 of book 2?"}
+{"id": "number-hit-46", "category": "number", "label": "hit", "split": "tuning", "a": "What is 5 plus 10?", "b": "What is 10 plus 5?"}
+{"id": "number-hit-47", "category": "number", "label": "hit", "split": "tuning", "a": "What is the BMI of someone who is 180 cm and 70 kg?", "b": "What is the BMI of someone who is 70 kg and 180 cm?"}
 {"id": "number-miss-01", "category": "number", "label": "miss", "split": "tuning", "a": "What was Apple's revenue in Q2 2024?", "b": "What was Apple's revenue in Q3 2024?"}
 {"id": "number-miss-02", "category": "number", "label": "miss", "split": "tuning", "a": "What was Tesla's revenue in 2022?", "b": "What was Tesla's revenue in 2023?"}
 {"id": "number-miss-03", "category": "number", "label": "miss", "split": "tuning", "a": "What is 15% of 200?", "b": "What is 25% of 200?"}
@@ -68,6 +80,18 @@
 {"id": "number-miss-33", "category": "number", "label": "miss", "split": "tuning", "a": "How many minutes does it take to boil 6 eggs?", "b": "How much water does it take to boil 6 eggs?"}
 {"id": "number-miss-34", "category": "number", "label": "miss", "split": "tuning", "a": "How many calories are in 100 g of rice?", "b": "How many carbs are in 100 g of rice?"}
 {"id": "number-miss-35", "category": "number", "label": "miss", "split": "tuning", "a": "How many hours should a 5 year old sleep?", "b": "How many hours a week should a 5 year old sleep?"}
+{"id": "number-miss-36", "category": "number", "label": "miss", "split": "tuning", "a": "What is 10 divided by 2?", "b": "What is 2 divided by 10?"}
+{"id": "number-miss-37", "category": "number", "label": "miss", "split": "tuning", "a": "What is 10 minus 4?", "b": "What is 4 minus 10?"}
+{"id": "number-miss-38", "category": "number", "label": "miss", "split": "tuning", "a": "What is 2 to the power of 10?", "b": "What is 10 to the power of 2?"}
+{"id": "number-miss-39", "category": "number", "label": "miss", "split": "tuning", "a": "How do I move from Python 3.11 to 3.12?", "b": "How do I move from Python 3.12 to 3.11?"}
+{"id": "number-miss-40", "category": "number", "label": "miss", "split": "tuning", "a": "What is the percentage increase between 50 and 80?", "b": "What is the percentage increase between 80 and 50?"}
+{"id": "number-miss-41", "category": "number", "label": "miss", "split": "tuning", "a": "Which is bigger, 3 times 4 or 2 times 5?", "b": "Which is bigger, 3 times 2 or 4 times 5?"}
+{"id": "number-miss-42", "category": "number", "label": "miss", "split": "tuning", "a": "Can you book a room for 2 adults and 3 children?", "b": "Can you book a room for 2 children and 3 adults?"}
+{"id": "number-miss-43", "category": "number", "label": "miss", "split": "tuning", "a": "Is a room for 2 adults and 3 kids at the hotel free?", "b": "Is a room for 2 children and 3 adults at the hotel free?"}
+{"id": "number-miss-44", "category": "number", "label": "miss", "split": "tuning", "a": "Can I take 800 mg in the morning and 400 mg at night?", "b": "Can I take 400 mg in the morning and 800 mg at night?"}
+{"id": "number-miss-45", "category": "number", "label": "miss", "split": "tuning", "a": "My son is 5 and my daughter is 8. Who is older?", "b": "My daughter is 5 and my son is 8. Who is older?"}
+{"id": "number-miss-46", "category": "number", "label": "miss", "split": "tuning", "a": "What happens in book 3, chapter 2?", "b": "What happens in chapter 3 of book 2?"}
+{"id": "number-miss-47", "category": "number", "label": "miss", "split": "tuning", "a": "How do I set the width to 10 and the height to 2?", "b": "How do I set the height to 10 and the width to 2?"}
 {"id": "date-hit-01", "category": "date", "label": "hit", "split": "tuning", "a": "What happened on October 3, 2025?", "b": "What happened on Oct 3rd, 2025?"}
 {"id": "date-hit-02", "category": "date", "label": "hit", "split": "tuning", "a": "What's the weather today?", "b": "How is the weather today?"}
 {"id": "date-hit-03", "category": "date", "label": "hit", "split": "tuning", "a": "What meetings do I have tomorrow?", "b": "Which meetings are on my calendar tomorrow?"}
