@@ -35,6 +35,16 @@ veracache inspect --input log.jsonl --id r7
 
 On a running proxy, set `log.level = "info,veracache::decision=debug"` for the same record of each request.
 
+## Try it on public questions
+
+No log yet? This downloads three public sets of questions into `target/public` and shows how often veracache serves the answer to a different question at the threshold you give. After the first build it takes about a minute.
+
+```sh
+python3 eval/public.py 0.92
+```
+
+The [README](https://github.com/creatorpiyush/veracache#on-questions-that-other-people-wrote) has the results at three thresholds, and says how to read them.
+
 ## Try it on the bundled sample
 
 ```sh

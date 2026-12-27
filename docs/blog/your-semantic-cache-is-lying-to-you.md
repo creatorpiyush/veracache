@@ -42,9 +42,21 @@ This is the usual advice, so I measured it. I wrote 288 pairs of questions: half
 
 `cargo run -p veracache-eval --example baseline`
 
-A stricter threshold gives you a cache that rarely hits and is still wrong. At 0.98 it is wrong as often as at 0.88, because people rephrase freely. Real paraphrases fall below the line first. What stays above it are questions that differ by a single word, and that word is often the one that matters.
+On these pairs, a stricter threshold gives you a cache that rarely hits and is still wrong. At 0.98 it is wrong as often as at 0.88, because people rephrase freely. Real paraphrases fall below the line first. What stays above it are questions that differ by a single word, and that word is often the one that matters.
 
-These pairs are difficult on purpose, so your rate will be lower. How much lower? If you run a semantic cache today, you probably don't know, because a wrong hit looks like any other hit.
+But I wrote these pairs to be difficult. So I also measured 3,000 pairs of real questions from Quora, which people had marked as the same question or not:
+
+| Threshold | Served answers marked as a different question | Same questions still found |
+|---|---|---|
+| 0.88 | 26.6% | 65.5% |
+| 0.94 | 14.6% | 35.1% |
+| 0.98 | 6.2% | 12.0% |
+
+`python3 eval/public.py 0.88`
+
+Here the usual advice works, and you pay for it with most of your hits. People marked these pairs quickly, and many that they marked as different could share an answer. So don't take 26.6% as your rate. If you run a semantic cache today, you probably don't know your rate, because a wrong hit looks like any other hit.
+
+So a threshold helps with ordinary questions. It does nothing for two questions that differ by one number, one name, or one direction.
 
 ## Look for a reason to say no
 
@@ -66,6 +78,8 @@ So this has a price: some good matches are lost. I think it is the right trade. 
 ## What it does not solve
 
 Zero out of 25 is a small test that I wrote myself. It does not mean zero for you.
+
+It does not even mean zero for the questions from Quora. There the checks bring the 26.6% down to 22.7%, and a slightly higher threshold does the same without them. Real questions mostly differ in ordinary words, and the checks don't look at those. They are for the mistakes that no threshold can stop. You need both.
 
 The checks only see what they look for. "Is it safe to eat raw eggs?" and "Is it healthy to eat raw eggs?" have a similarity of 0.954. No number, name, or date differs, so veracache serves one for the other. The checks also only understand English. Questions in other languages get exact matches and nothing else.
 
