@@ -7,6 +7,10 @@ use fastembed::{EmbeddingModel, TextEmbedding, TextInitOptions};
 use tokio::sync::Mutex;
 use veracache_core::{Embedder, Error, Result};
 
+/// How many texts the model reads at once. More are no faster, and take several
+/// gigabytes of memory if they are long.
+const BATCH: usize = 8;
+
 /// Embeds text in-process with ONNX Runtime, using bge-small-en-v1.5.
 pub struct LocalEmbedder {
     model: Arc<Mutex<TextEmbedding>>,
@@ -56,7 +60,7 @@ impl Embedder for LocalEmbedder {
         // blocking task cannot be stopped.
         let mut model = self.model.clone().lock_owned().await;
         let texts = texts.to_vec();
-        tokio::task::spawn_blocking(move || model.embed(texts, None).map_err(embed_error))
+        tokio::task::spawn_blocking(move || model.embed(texts, Some(BATCH)).map_err(embed_error))
             .await
             .map_err(embed_error)?
     }
