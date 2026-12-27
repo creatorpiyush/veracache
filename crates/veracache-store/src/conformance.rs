@@ -95,7 +95,7 @@ pub fn full_entry(id: u8) -> CacheEntry {
 }
 
 /// Runs every check, giving each a fresh store from `make`.
-pub async fn run<S: VectorStore>(make: impl AsyncFn(Clock) -> S) {
+pub async fn run<S: VectorStore + 'static>(make: impl AsyncFn(Clock) -> S) {
     let fresh = || TestClock::new().1;
 
     exact_is_scoped_to_namespace(&make(fresh()).await).await;
@@ -117,6 +117,172 @@ pub async fn run<S: VectorStore>(make: impl AsyncFn(Clock) -> S) {
 
     let (time, clock) = TestClock::new();
     expired_entries_do_not_crowd_out_live_ones(&make(clock).await, &time).await;
+
+    for seed in 1..=3 {
+        let (time, clock) = TestClock::new();
+        random_calls_match_a_plain_list(&make(clock).await, &time, seed).await;
+    }
+    parallel_calls_never_fail_or_mix_entries(Arc::new(make(fresh()).await)).await;
+}
+
+/// Numbers that look random but are the same in every run.
+struct Random(u64);
+
+impl Random {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    }
+
+    /// A number below `limit`.
+    fn below(&mut self, limit: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) % limit
+    }
+}
+
+/// The entry stored under `key`. Its id follows from its place, as the cache's
+/// ids do.
+fn entry_at(namespace: Namespace, key: u8) -> CacheEntry {
+    let id = u128::from(namespace.0[0]) * 1_000 + u128::from(key);
+    let angle = f32::from(key) * 0.1;
+    CacheEntry {
+        id: EntryId(id),
+        ..entry(key, namespace, vec![angle.cos(), angle.sin()])
+    }
+}
+
+/// Makes random calls on a store and on a plain list of entries, and compares
+/// every answer.
+async fn random_calls_match_a_plain_list(store: &impl VectorStore, time: &TestClock, seed: u64) {
+    let mut random = Random::new(seed);
+    let mut list: Vec<CacheEntry> = Vec::new();
+    let mut now = 1_000;
+    for step in 0..500 {
+        let place = format!("seed {seed}, step {step}");
+        let namespace = [NS_A, NS_B][random.below(2) as usize];
+        let key = random.below(12) as u8;
+        match random.below(10) {
+            0..=3 => {
+                let mut new = entry_at(namespace, key);
+                let angle = random.below(600) as f32 * 0.01;
+                new.embedding = vec![angle.cos(), angle.sin()];
+                new.response = vec![random.below(256) as u8; random.below(4) as usize];
+                new.tenant_hash = [TENANT, OTHER_TENANT][random.below(2) as usize];
+                new.created_at = at(now);
+                // Long enough for a store that also expires entries itself.
+                let ttl = 1_000 * (1 + random.below(3));
+                new.ttl = (random.below(3) > 0).then(|| Duration::from_secs(ttl));
+                new.tags = (0..random.below(3)).map(|n| format!("t{n}")).collect();
+                new.version = (random.below(2) == 0).then(|| "v1".into());
+                list.retain(|old| old.id != new.id);
+                list.push(new.clone());
+                store.upsert(new).await.unwrap();
+            }
+            4..=5 => {
+                let angle = random.below(600) as f32 * 0.01;
+                let vector = [angle.cos(), angle.sin()];
+                let k = random.below(8) as usize;
+                let found = store.search(&namespace, &vector, k).await.unwrap();
+                let live = list.iter().filter(|e| e.namespace == namespace);
+                let live = live.filter(|e| !e.is_expired(at(now)));
+                let mut scores: Vec<_> = live
+                    .map(|e| e.embedding[0] * vector[0] + e.embedding[1] * vector[1])
+                    .collect();
+                scores.sort_by(|a, b| b.total_cmp(a));
+                scores.truncate(k);
+                assert_eq!(found.len(), scores.len(), "{place}");
+                for (found, score) in found.iter().zip(scores) {
+                    assert!((found.score - score).abs() < 1e-5, "{place}");
+                    assert!(list.contains(&found.entry), "{place}");
+                }
+            }
+            6 => {
+                let id = entry_at(namespace, key).id;
+                let report = [CORRECT, WRONG][random.below(2) as usize];
+                let known = list.iter_mut().find(|entry| {
+                    entry.id == id && entry.tenant_hash == TENANT && !entry.is_expired(at(now))
+                });
+                let recorded = store.record_feedback(&TENANT, id, report).await;
+                assert_eq!(recorded.unwrap(), known.is_some(), "{place}");
+                if let Some(known) = known {
+                    Evidence::record(&mut known.evidence, report);
+                }
+            }
+            7 if random.below(3) == 0 => {
+                let mut filter = DeleteFilter::default();
+                match random.below(4) {
+                    0 => filter.created_before = Some(at(now.saturating_sub(1_500))),
+                    1 => filter.tag = Some("t1".into()),
+                    2 => (filter.version, filter.tag) = (Some("v1".into()), Some("t0".into())),
+                    _ => (filter.namespace, filter.version) = (Some(NS_B), Some("v1".into())),
+                }
+                let before = list.len();
+                list.retain(|entry| !crate::memory::matches(&filter, entry));
+                let deleted = store.delete(filter.clone()).await.unwrap();
+                assert_eq!(deleted as usize, before - list.len(), "{place}: {filter:?}");
+            }
+            8 if random.below(4) == 0 => {
+                let before = list.len();
+                list.retain(|entry| !entry.is_expired(at(now)));
+                let purged = store.purge_expired().await.unwrap();
+                assert_eq!(purged as usize, before - list.len(), "{place}");
+            }
+            9 => {
+                now += random.below(1_000);
+                time.set(now);
+            }
+            _ => {}
+        }
+        let expected = list
+            .iter()
+            .find(|e| e.id == entry_at(namespace, key).id && !e.is_expired(at(now)));
+        let found = store.get_exact(&namespace, &[key; 32]).await.unwrap();
+        assert_eq!(found.as_ref(), expected, "{place}");
+    }
+}
+
+/// Several tasks change and read the same few entries at the same time.
+async fn parallel_calls_never_fail_or_mix_entries<S: VectorStore + 'static>(store: Arc<S>) {
+    const KEYS: u64 = 10;
+    let check = |found: &CacheEntry, namespace: Namespace| {
+        assert_eq!(found.namespace, namespace);
+        assert_eq!(found.response[0], found.key_hash[0], "parts of two entries");
+        assert_eq!(found.response[1], namespace.0[0], "parts of two entries");
+    };
+    let workers: Vec<_> = (1..=8)
+        .map(|worker: u64| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let mut random = Random::new(worker);
+                for _ in 0..60 {
+                    let namespace = [NS_A, NS_B][random.below(2) as usize];
+                    let mut new = entry_at(namespace, random.below(KEYS) as u8);
+                    new.response = vec![new.key_hash[0], namespace.0[0], worker as u8];
+                    let (id, key) = (new.id, new.key_hash);
+                    store.upsert(new).await.unwrap();
+                    if let Some(found) = store.get_exact(&namespace, &key).await.unwrap() {
+                        check(&found, namespace);
+                    }
+                    let found = store.search(&namespace, &[1.0, 0.0], 5).await.unwrap();
+                    assert!(!found.is_empty() && found.len() <= 5);
+                    found
+                        .iter()
+                        .for_each(|found| check(&found.entry, namespace));
+                    store.record_feedback(&TENANT, id, CORRECT).await.unwrap();
+                    store.purge_expired().await.unwrap();
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.await.unwrap();
+    }
+    for namespace in [NS_A, NS_B] {
+        let found = store.search(&namespace, &[1.0, 0.0], 100).await.unwrap();
+        assert_eq!(found.len() as u64, KEYS, "one entry for each key");
+    }
 }
 
 async fn expired_entries_do_not_crowd_out_live_ones(store: &impl VectorStore, time: &TestClock) {
@@ -150,6 +316,107 @@ pub async fn shared_by_two(first: &impl VectorStore, second: &impl VectorStore) 
     tokio::join!(report(first), report(second));
     let found = second.get_exact(&NS_A, &stored.key_hash).await.unwrap();
     assert_eq!(found.unwrap().evidence[0].wrong, 40);
+}
+
+/// What a [`Link`] does with traffic.
+#[cfg(any(feature = "pgvector", feature = "redis"))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Traffic {
+    Flows,
+    /// Connections stay open, but nothing arrives.
+    Stops,
+    /// Connections close, also new ones.
+    Breaks,
+}
+
+/// Stands between a store and its server, so that a test can break the network.
+#[cfg(any(feature = "pgvector", feature = "redis"))]
+pub struct Link {
+    /// Where the store connects to.
+    pub port: u16,
+    traffic: tokio::sync::watch::Sender<Traffic>,
+}
+
+#[cfg(any(feature = "pgvector", feature = "redis"))]
+impl Link {
+    /// Opens a link to a server on this machine.
+    pub async fn to(server: u16) -> Self {
+        use tokio::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (traffic, watch) = tokio::sync::watch::channel(Traffic::Flows);
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let mut watch = watch.clone();
+                tokio::spawn(async move {
+                    let server = TcpStream::connect(("127.0.0.1", server)).await;
+                    let mut server = server.unwrap();
+                    let copy = tokio::io::copy_bidirectional(&mut client, &mut server);
+                    tokio::pin!(copy);
+                    loop {
+                        let traffic = *watch.borrow_and_update();
+                        tokio::select! {
+                            _ = &mut copy, if traffic == Traffic::Flows => return,
+                            _ = std::future::ready(()), if traffic == Traffic::Breaks => return,
+                            changed = watch.changed() => if changed.is_err() { return },
+                        }
+                    }
+                });
+            }
+        });
+        Self { port, traffic }
+    }
+}
+
+/// Checks that every call ends when the server cannot be reached, and that the
+/// store works again by itself once it can.
+#[cfg(any(feature = "pgvector", feature = "redis"))]
+pub async fn outlasts_a_broken_network(store: &impl VectorStore, link: &Link) {
+    use tokio::time::{sleep, timeout};
+    const PATIENCE: Duration = Duration::from_secs(15);
+    let stored = entry(1, NS_A, vec![1.0, 0.0]);
+    store.upsert(stored.clone()).await.unwrap();
+    let version = || DeleteFilter {
+        version: Some("none".into()),
+        ..Default::default()
+    };
+    for traffic in [Traffic::Stops, Traffic::Breaks] {
+        link.traffic.send_replace(traffic);
+        let ended = tokio::join!(
+            timeout(PATIENCE, store.get_exact(&NS_A, &stored.key_hash)),
+            timeout(PATIENCE, store.search(&NS_A, &[1.0, 0.0], 5)),
+            timeout(PATIENCE, store.upsert(stored.clone())),
+            timeout(PATIENCE, store.delete(version())),
+            timeout(PATIENCE, store.record_feedback(&TENANT, stored.id, WRONG)),
+            timeout(PATIENCE, store.purge_expired()),
+        );
+        let failed = [
+            ("get_exact", ended.0.map(|done| done.is_err())),
+            ("search", ended.1.map(|done| done.is_err())),
+            ("upsert", ended.2.map(|done| done.is_err())),
+            ("delete", ended.3.map(|done| done.is_err())),
+            ("record_feedback", ended.4.map(|done| done.is_err())),
+            ("purge_expired", ended.5.map(|done| done.is_err())),
+        ];
+        let expected = failed.each_ref().map(|(call, _)| (*call, Ok(true)));
+        assert_eq!(
+            failed, expected,
+            "traffic {traffic:?}: Err is a call that hangs"
+        );
+
+        link.traffic.send_replace(Traffic::Flows);
+        let recovered = timeout(PATIENCE, async {
+            loop {
+                match store.get_exact(&NS_A, &stored.key_hash).await {
+                    Ok(found) => return found,
+                    Err(_) => sleep(Duration::from_millis(100)).await,
+                }
+            }
+        });
+        let found = recovered.await.expect("it reconnects by itself");
+        assert_eq!(found.map(|entry| entry.id), Some(stored.id), "{traffic:?}");
+        store.upsert(stored.clone()).await.unwrap();
+    }
 }
 
 #[cfg(any(feature = "pgvector", feature = "redis", feature = "sqlite"))]

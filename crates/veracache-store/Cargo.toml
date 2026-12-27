@@ -10,7 +10,7 @@ repository.workspace = true
 
 [features]
 default = []
-pgvector = ["dep:serde", "dep:serde_json", "dep:sqlx", "sqlx/postgres", "sqlx/tls-rustls-ring-webpki"]
+pgvector = ["dep:serde", "dep:serde_json", "dep:sqlx", "dep:tokio", "sqlx/postgres", "sqlx/tls-rustls-ring-webpki", "tokio/time"]
 redis = ["dep:redis", "dep:serde", "dep:serde_json"]
 sqlite = ["dep:futures-util", "dep:serde", "dep:serde_json", "dep:sqlx", "dep:tokio", "dep:tracing", "sqlx/sqlite"]
 
@@ -28,4 +28,4 @@ veracache-core.workspace = true
 
 [dev-dependencies]
 testcontainers.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
