@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use veracache_core::Embedder;
 use veracache_embed::LocalEmbedder;
@@ -56,6 +56,32 @@ async fn identical_text_gives_identical_vectors() {
     let second = embedder.embed(&text).await.unwrap();
 
     assert_eq!(first, second);
+}
+
+/// A burst must not slow down the callers after it. Lookups give up after a
+/// while, and then nobody needs their vectors.
+#[tokio::test]
+#[ignore = "downloads the model"]
+async fn callers_that_gave_up_are_not_worked_for() {
+    let embedder = LocalEmbedder::new(CACHE_DIR).unwrap();
+    let text = ["what is the capital of France?".to_owned()];
+    embedder.embed(&text).await.unwrap();
+    let start = Instant::now();
+    embedder.embed(&text).await.unwrap();
+    let alone = start.elapsed();
+
+    let burst = (0..500).map(|_| tokio::time::timeout(alone, embedder.embed(&text)));
+    let served = futures_util::future::join_all(burst).await;
+    let served = served.iter().filter(|done| done.is_ok()).count();
+    assert!(served < 100, "{served} of 500 were not in a hurry");
+
+    let start = Instant::now();
+    embedder.embed(&text).await.unwrap();
+    let after = start.elapsed();
+    assert!(
+        after < alone * 20,
+        "{after:?} after a burst, {alone:?} alone"
+    );
 }
 
 /// Two downloads into one folder at the same time would fail.

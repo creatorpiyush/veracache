@@ -1,9 +1,10 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use fastembed::{EmbeddingModel, TextEmbedding, TextInitOptions};
+use tokio::sync::Mutex;
 use veracache_core::{Embedder, Error, Result};
 
 /// Embeds text in-process with ONNX Runtime, using bge-small-en-v1.5.
@@ -51,16 +52,13 @@ impl Embedder for LocalEmbedder {
     }
 
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        let model = self.model.clone();
+        // Waiting out here lets a caller that gives up leave the queue. A started
+        // blocking task cannot be stopped.
+        let mut model = self.model.clone().lock_owned().await;
         let texts = texts.to_vec();
-        tokio::task::spawn_blocking(move || {
-            let mut model = model
-                .lock()
-                .map_err(|_| Error::Embed("lock poisoned".into()))?;
-            model.embed(texts, None).map_err(embed_error)
-        })
-        .await
-        .map_err(embed_error)?
+        tokio::task::spawn_blocking(move || model.embed(texts, None).map_err(embed_error))
+            .await
+            .map_err(embed_error)?
     }
 }
 
