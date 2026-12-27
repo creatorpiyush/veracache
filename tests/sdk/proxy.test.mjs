@@ -3,8 +3,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import OpenAI from "openai";
 
@@ -12,10 +16,11 @@ const BINARY =
   process.env.VERACACHE_BIN ??
   fileURLToPath(new URL("../../target/debug/veracache", import.meta.url));
 
-let upstream, proxy, client;
+let upstream, base, proxy, client;
 let calls = 0;
+const started = [];
 
-function answer(body, response) {
+async function answer(body, response) {
   calls += 1;
   const text = `The answer is ${calls}.`;
   const base = { id: `id-${calls}`, created: 1, model: body.model };
@@ -34,7 +39,10 @@ function answer(body, response) {
     response.write(`data: ${JSON.stringify(chunk)}\n\n`);
   };
   send({ role: "assistant", content: "" });
-  for (const word of text.split(/(?= )/)) send({ content: word });
+  for (const word of text.split(/(?= )/)) {
+    if (body.messages[0].content.includes("slowly")) await sleep(200);
+    send({ content: word });
+  }
   send({}, "stop");
   response.end("data: [DONE]\n\n");
 }
@@ -55,14 +63,17 @@ before(async () => {
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify({ data }));
     } else {
-      answer(body, response);
+      await answer(body, response);
     }
   });
   upstream.listen(0, "127.0.0.1");
   await once(upstream, "listening");
-  const base = `http://127.0.0.1:${upstream.address().port}/v1`;
+  base = `http://127.0.0.1:${upstream.address().port}/v1`;
+  ({ proxy, client } = await start());
+});
 
-  proxy = spawn(BINARY, ["serve"], {
+async function start(settings = {}) {
+  const proxy = spawn(BINARY, ["serve"], {
     env: {
       ...process.env,
       VERACACHE_LISTEN: "127.0.0.1:0",
@@ -72,9 +83,11 @@ before(async () => {
       VERACACHE_CACHE__EMBEDDER__BASE_URL: base,
       VERACACHE_CACHE__EMBEDDER__MODEL: "mock",
       VERACACHE_CACHE__EMBEDDER__DIM: "4",
+      ...settings,
     },
     stdio: ["ignore", "pipe", "inherit"],
   });
+  started.push(proxy);
   let log = "";
   const address = await new Promise((resolve, reject) => {
     proxy.on("exit", (code) => reject(new Error(`proxy exited with ${code}: ${log}`)));
@@ -84,25 +97,34 @@ before(async () => {
       if (line) resolve(JSON.parse(line).fields.address);
     });
   });
-  client = new OpenAI({ apiKey: "sk-test", baseURL: `http://${address}/v1` });
-});
+  proxy.removeAllListeners("exit");
+  const client = new OpenAI({ apiKey: "sk-test", baseURL: `http://${address}/v1`, maxRetries: 0 });
+  return { proxy, client };
+}
+
+async function stop(proxy, signal = "SIGTERM") {
+  proxy.kill(signal);
+  const [code] = await once(proxy, "exit");
+  return code;
+}
 
 after(async () => {
-  proxy.kill("SIGTERM");
-  const [code] = await once(proxy, "exit");
+  const code = await stop(proxy);
+  // A test that failed may have left its own proxy running.
+  for (const proxy of started) proxy.kill("SIGKILL");
   upstream.close();
   assert.equal(code, 0, "SIGTERM stops the proxy cleanly");
 });
 
 const ask = (content) => ({ model: "gpt-x", messages: [{ role: "user", content }] });
 
-async function plain(content) {
-  const { data, response } = await client.chat.completions.create(ask(content)).withResponse();
+async function plain(content, to = client) {
+  const { data, response } = await to.chat.completions.create(ask(content)).withResponse();
   return [response.headers.get("x-veracache"), data.choices[0].message.content, data];
 }
 
-async function streamed(content) {
-  const request = client.chat.completions.create({ ...ask(content), stream: true });
+async function streamed(content, to = client) {
+  const request = to.chat.completions.create({ ...ask(content), stream: true });
   const { data, response } = await request.withResponse();
   let text = "";
   let finish;
@@ -135,4 +157,44 @@ test("the SDK's stream helper rebuilds the same completion from a hit", async ()
   const stream = client.chat.completions.stream(ask("Why is the sky blue at noon?"));
   const completion = await stream.finalChatCompletion();
   assert.equal(completion.choices[0].message.content, text);
+});
+
+test("a proxy that is killed keeps every answer it has stored", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "veracache-"));
+  const settings = {
+    VERACACHE_CACHE__STORE__KIND: "sqlite",
+    VERACACHE_CACHE__STORE__PATH: join(folder, "cache.db"),
+  };
+  const prompts = Array.from({ length: 25 }, (_, n) => `How do I bake bread for ${n} people?`);
+  try {
+    const first = await start(settings);
+    const asked = await Promise.all(prompts.map((prompt) => plain(prompt, first.client)));
+    assert.ok(asked.every(([result]) => result === "MISS"));
+    const again = await Promise.all(prompts.map((prompt) => plain(prompt, first.client)));
+    assert.ok(again.every(([result]) => result === "HIT"));
+    await stop(first.proxy, "SIGKILL");
+
+    const second = await start(settings);
+    for (const [n, prompt] of prompts.entries()) {
+      assert.deepEqual(await plain(prompt, second.client), ["HIT", asked[n][1], asked[n][2]]);
+    }
+    await stop(second.proxy);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test("a proxy that is stopped finishes the answers it has started", async () => {
+  const { proxy, client } = await start();
+  const { data } = await client.chat.completions
+    .create({ ...ask("Count slowly"), stream: true })
+    .withResponse();
+  let text = "";
+  let stopped;
+  for await (const chunk of data) {
+    stopped ??= stop(proxy);
+    text += chunk.choices[0]?.delta?.content ?? "";
+  }
+  assert.match(text, /^The answer is \d+\.$/);
+  assert.equal(await stopped, 0);
 });
