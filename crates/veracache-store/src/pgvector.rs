@@ -15,6 +15,7 @@ use crate::Clock;
 use crate::memory::score;
 use crate::record::{Document, check_dim, fixed, from_json, millis, store_error, to_json};
 
+/// How long a call that answers a request may take. Deleting may take longer.
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: u32 = 10;
 /// Taken while creating the table, so that proxies starting together do not
@@ -94,6 +95,13 @@ impl PgvectorStore {
     }
 }
 
+/// Gives up on a server that took a statement but does not answer, as when
+/// another session has locked the table.
+async fn in_time<T>(call: impl Future<Output = sqlx::Result<T>>) -> Result<T> {
+    let done = tokio::time::timeout(TIMEOUT, call).await;
+    done.map_err(store_error)?.map_err(store_error)
+}
+
 fn id_bytes(id: EntryId) -> Vec<u8> {
     id.0.to_be_bytes().to_vec()
 }
@@ -125,7 +133,7 @@ impl VectorStore for PgvectorStore {
     async fn upsert(&self, entry: CacheEntry) -> Result<()> {
         check_dim(&entry.embedding, self.dim)?;
         let expires_at = entry.expires_at().map_or(i64::MAX, |t| millis(t, i64::MAX));
-        sqlx::query(self.sql(
+        let insert = sqlx::query(self.sql(
             "INSERT INTO {table} VALUES
                 ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::real[]::vector, $12)
              ON CONFLICT (namespace, key_hash) DO UPDATE SET
@@ -147,10 +155,8 @@ impl VectorStore for PgvectorStore {
         .bind(to_json(&entry.evidence)?)
         .bind(&entry.embedding)
         .bind(&entry.response)
-        .execute(&self.pool)
-        .await
-        .map(|_| ())
-        .map_err(store_error)
+        .execute(&self.pool);
+        in_time(insert).await.map(|_| ())
     }
 
     async fn search(&self, ns: &Namespace, vector: &[f32], k: usize) -> Result<Vec<Candidate>> {
@@ -165,9 +171,8 @@ impl VectorStore for PgvectorStore {
         .bind(self.now())
         .bind(vector)
         .bind(i64::try_from(k).unwrap_or(i64::MAX))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(store_error)?;
+        .fetch_all(&self.pool);
+        let rows = in_time(rows).await?;
         let mut candidates = Vec::with_capacity(rows.len());
         for row in &rows {
             let entry = read(row)?;
@@ -184,10 +189,8 @@ impl VectorStore for PgvectorStore {
         .bind(ns.0.to_vec())
         .bind(key_hash.to_vec())
         .bind(self.now())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(store_error)?;
-        row.as_ref().map(read).transpose()
+        .fetch_optional(&self.pool);
+        in_time(row).await?.as_ref().map(read).transpose()
     }
 
     async fn delete(&self, filter: DeleteFilter) -> Result<u64> {
@@ -217,7 +220,7 @@ impl VectorStore for PgvectorStore {
         id: EntryId,
         fb: Feedback,
     ) -> Result<bool> {
-        let mut transaction = self.pool.begin().await.map_err(store_error)?;
+        let mut transaction = in_time(self.pool.begin()).await?;
         // The row lock makes reports that arrive together add up.
         let row = sqlx::query(self.sql(
             "SELECT evidence FROM {table}
@@ -226,21 +229,18 @@ impl VectorStore for PgvectorStore {
         .bind(id_bytes(id))
         .bind(tenant_hash.to_vec())
         .bind(self.now())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(store_error)?;
-        let Some(row) = row else {
+        .fetch_optional(&mut *transaction);
+        let Some(row) = in_time(row).await? else {
             return Ok(false);
         };
         let mut evidence: Vec<Evidence> = from_json(row.try_get("evidence").map_err(store_error)?)?;
         Evidence::record(&mut evidence, fb);
-        sqlx::query(self.sql("UPDATE {table} SET evidence = $1 WHERE id = $2"))
+        let update = sqlx::query(self.sql("UPDATE {table} SET evidence = $1 WHERE id = $2"))
             .bind(to_json(&evidence)?)
             .bind(id_bytes(id))
-            .execute(&mut *transaction)
-            .await
-            .map_err(store_error)?;
-        transaction.commit().await.map_err(store_error)?;
+            .execute(&mut *transaction);
+        in_time(update).await?;
+        in_time(transaction.commit()).await?;
         Ok(true)
     }
 
@@ -262,10 +262,17 @@ mod tests {
     use testcontainers::runners::AsyncRunner;
     use testcontainers::{GenericImage, ImageExt};
 
+    use sqlx::{Connection, PgConnection};
+
     use super::*;
     use crate::conformance;
 
-    #[tokio::test]
+    const WRONG: Feedback = Feedback {
+        correct: false,
+        score: 0.9,
+    };
+
+    #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs Docker"]
     async fn passes_conformance() {
         let container = GenericImage::new("pgvector/pgvector", "pg16")
@@ -291,5 +298,31 @@ mod tests {
         let connect = || PgvectorStore::connect(&url, 2);
         let (first, second) = tokio::join!(connect(), connect());
         conformance::shared_by_two(&first.unwrap(), &second.unwrap()).await;
+
+        let link = conformance::Link::to(port).await;
+        let url = format!("postgres://postgres:test@127.0.0.1:{}/postgres", link.port);
+        let store = PgvectorStore::connect(&url, 2).await.unwrap();
+        conformance::outlasts_a_broken_network(&store, &link).await;
+
+        // A locked table takes queries but answers none, as in a `VACUUM FULL`.
+        let mut other = PgConnection::connect(&url).await.unwrap();
+        let lock = format!("BEGIN; LOCK TABLE {}", store.table);
+        let locked = sqlx::raw_sql(AssertSqlSafe(lock)).execute(&mut other);
+        locked.await.unwrap();
+        let entry = conformance::full_entry(1);
+        let exact = || store.get_exact(&entry.namespace, &entry.key_hash);
+        let ended = tokio::time::timeout(TIMEOUT * 3, async {
+            tokio::join!(
+                exact(),
+                store.search(&entry.namespace, &entry.embedding, 5),
+                store.upsert(entry.clone()),
+                store.record_feedback(&entry.tenant_hash, entry.id, WRONG),
+            )
+        });
+        let ended = ended.await.expect("every call ends");
+        assert!(ended.0.is_err() && ended.1.is_err());
+        assert!(ended.2.is_err() && ended.3.is_err());
+        sqlx::raw_sql("ROLLBACK").execute(&mut other).await.unwrap();
+        assert!(exact().await.is_ok(), "it works again");
     }
 }
