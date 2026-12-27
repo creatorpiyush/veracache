@@ -63,11 +63,14 @@ async fn identical_text_gives_identical_vectors() {
 #[ignore = "downloads the model"]
 fn loading_waits_while_another_process_loads() {
     drop(LocalEmbedder::new(CACHE_DIR).unwrap());
-    let other = File::create(Path::new(CACHE_DIR).join(".lock")).unwrap();
+    let path = Path::new(CACHE_DIR).join(".lock");
+    std::fs::write(&path, "kept").unwrap();
+    let other = File::open(&path).unwrap();
     other.lock().unwrap();
     let load = std::thread::spawn(|| LocalEmbedder::new(CACHE_DIR).map(drop));
     std::thread::sleep(Duration::from_secs(2));
     assert!(!load.is_finished(), "loading takes far less than 2 s");
     other.unlock().unwrap();
     load.join().unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
 }

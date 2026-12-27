@@ -33,7 +33,9 @@ impl LocalEmbedder {
 /// be written to, because then nothing is downloaded into it either.
 fn lock(cache_dir: &Path) -> Option<File> {
     std::fs::create_dir_all(cache_dir).ok()?;
-    let file = File::create(cache_dir.join(".lock")).ok()?;
+    // Opened without emptying it, in case the name is taken by another file.
+    let path = cache_dir.join(".lock");
+    let file = File::options().append(true).create(true).open(path).ok()?;
     file.lock().ok()?;
     Some(file)
 }
