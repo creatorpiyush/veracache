@@ -67,7 +67,7 @@ So this has a price: some good matches are lost. I think it is the right trade. 
 
 Zero out of 22 is a small test that I wrote myself. It does not mean zero for you.
 
-The checks only see what they look for. "Is it safe to eat raw eggs?" and "Is it healthy to eat raw eggs?" have a similarity of 0.954. No number, name, or date differs, so veracache serves one for the other. They also only understand English. Questions in other languages get exact matches and nothing else.
+The checks only see what they look for. "Is it safe to eat raw eggs?" and "Is it healthy to eat raw eggs?" have a similarity of 0.954. No number, name, or date differs, so veracache serves one for the other. Two questions about the same long text can look the same too, because the text is most of what gets compared. The checks also only understand English. Questions in other languages get exact matches and nothing else.
 
 ## Find your own number
 
