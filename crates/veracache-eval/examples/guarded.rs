@@ -47,11 +47,11 @@ fn main() -> Result<(), LoadError> {
         let score = scores[&pair.id];
         let served = serves(pair, score, threshold, &EnglishAnalyzer, &guards);
         let category = categories.entry(&pair.category).or_default();
-        category.0.record(pair.label, score >= threshold);
+        category.0.record(pair.label, score.prompts >= threshold);
         category.1.record(pair.label, served);
-        plain.record(pair.label, score >= threshold);
+        plain.record(pair.label, score.prompts >= threshold);
         guarded.record(pair.label, served);
-        if pair.label == Label::Hit && score >= threshold && !served {
+        if pair.label == Label::Hit && score.prompts >= threshold && !served {
             println!("lost hit: {} | {} | {}", pair.id, pair.a, pair.b);
         }
     }

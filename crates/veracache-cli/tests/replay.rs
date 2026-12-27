@@ -113,3 +113,35 @@ fn inspect_prints_the_decision_record() {
     assert!(text.contains("mars"), "{text}");
     assert!(text.contains("rejected: entity"), "{text}");
 }
+
+#[test]
+#[ignore = "downloads the model"]
+fn questions_about_one_text_do_not_share_an_answer() {
+    // The model stops reading long before the questions.
+    let text = "The mill stood by the river, and farmers met there after work. ".repeat(60);
+    let rows = [
+        ("built", "Who built the mill?"),
+        ("closed", "Why did the mill close?"),
+        ("builder", "Who was it that built the mill?"),
+    ];
+    let rows = rows.map(|(id, question)| {
+        let messages =
+            [serde_json::json!({"role": "user", "content": format!("{text}{question}")})];
+        serde_json::json!({"id": id, "model": "m", "messages": messages, "response": id})
+            .to_string()
+    });
+    let log = std::env::temp_dir().join("veracache-one-text.jsonl");
+    std::fs::write(&log, rows.join("\n")).unwrap();
+
+    let output = run(&[
+        "replay",
+        "--input",
+        log.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let records: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(records[1]["outcome"], "miss", "{records}");
+    assert_eq!(records[2]["served_from"], "built", "{records}");
+}

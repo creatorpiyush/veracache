@@ -32,17 +32,17 @@ cargo run -p veracache-cli -- inspect --input log.jsonl --id 2
 
 ## "Just raise the threshold"
 
-This is the usual advice, so I measured it. I wrote 264 pairs of questions: half should share an answer, and half look alike but should not. Then I counted, at each threshold, how many of the served answers were wrong.
+This is the usual advice, so I measured it. I wrote 288 pairs of questions: half should share an answer, and half look alike but should not. Then I counted, at each threshold, how many of the served answers were wrong.
 
 | Threshold | Served answers that are wrong | Paraphrases still found |
 |---|---|---|
-| 0.88 | 42.8% | 93.2% |
-| 0.94 | 39.1% | 74.2% |
-| 0.98 | **47.1%** | 34.1% |
+| 0.88 | 43.5% | 93.8% |
+| 0.94 | 39.2% | 76.4% |
+| 0.98 | **43.0%** | 39.6% |
 
 `cargo run -p veracache-eval --example baseline`
 
-A stricter threshold gives you a cache that rarely hits and is still wrong. At 0.98 it is wrong more often, because people rephrase freely. Real paraphrases fall below the line first. What stays above it are questions that differ by a single word, and that word is often the one that matters.
+A stricter threshold gives you a cache that rarely hits and is still wrong. At 0.98 it is wrong as often as at 0.88, because people rephrase freely. Real paraphrases fall below the line first. What stays above it are questions that differ by a single word, and that word is often the one that matters.
 
 These pairs are difficult on purpose, so your rate will be lower. How much lower? If you run a semantic cache today, you probably don't know, because a wrong hit looks like any other hit.
 
@@ -52,12 +52,12 @@ I built [veracache](https://github.com/creatorpiyush/veracache) around a differe
 
 The checks are plain code, not another model. They take microseconds, and they can tell you why they said no.
 
-I kept 62 more pairs aside, and never tuned the checks on them:
+I kept 70 more pairs aside, and never tuned the checks on them:
 
 | | Similarity alone | With the checks |
 |---|---|---|
-| Wrong answers served | 18 of 44 | 0 of 22 |
-| Paraphrases found | 83.9% | 71.0% |
+| Wrong answers served | 22 of 52 | 0 of 25 |
+| Paraphrases found | 85.7% | 71.4% |
 
 `cargo run -p veracache-eval --example guarded held_out 0.88`
 
@@ -65,9 +65,9 @@ So this has a price: some good matches are lost. I think it is the right trade. 
 
 ## What it does not solve
 
-Zero out of 22 is a small test that I wrote myself. It does not mean zero for you.
+Zero out of 25 is a small test that I wrote myself. It does not mean zero for you.
 
-The checks only see what they look for. "Is it safe to eat raw eggs?" and "Is it healthy to eat raw eggs?" have a similarity of 0.954. No number, name, or date differs, so veracache serves one for the other. Two questions about the same long text can look the same too, because the text is most of what gets compared. The checks also only understand English. Questions in other languages get exact matches and nothing else.
+The checks only see what they look for. "Is it safe to eat raw eggs?" and "Is it healthy to eat raw eggs?" have a similarity of 0.954. No number, name, or date differs, so veracache serves one for the other. The checks also only understand English. Questions in other languages get exact matches and nothing else.
 
 ## Find your own number
 

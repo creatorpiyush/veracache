@@ -21,7 +21,12 @@ fn scores_cover_every_pair_and_are_fresh() {
     let pairs = loaded();
     let scores = load_scores(scores_path(), &pairs).unwrap();
     assert_eq!(scores.len(), pairs.len());
-    assert!(scores.values().all(|s| (-1.0..=1.01).contains(s)));
+    let in_range = |score: f32| (-1.0..=1.01).contains(&score);
+    assert!(
+        scores
+            .values()
+            .all(|score| in_range(score.prompts) && in_range(score.passages))
+    );
 }
 
 #[test]
@@ -56,11 +61,11 @@ fn threshold_only_baseline_is_pinned() {
     let mut counts = Counts::default();
     let phase_2 = |pair: &&Pair| pair.split == Split::Tuning && pair.category != "language";
     for pair in pairs.iter().filter(phase_2) {
-        counts.record(pair.label, scores[&pair.id] >= 0.90);
+        counts.record(pair.label, scores[&pair.id].prompts >= 0.90);
     }
-    assert_eq!(counts.false_hits, 69);
-    assert_eq!(counts.correct_hits, 108);
-    assert_eq!(counts.should_hit, 117);
+    assert_eq!(counts.false_hits, 81);
+    assert_eq!(counts.correct_hits, 120);
+    assert_eq!(counts.should_hit, 129);
 }
 
 /// Tuning-split outcomes for one category, with and without guards, at 0.90.
@@ -101,7 +106,7 @@ fn tuning_counts_at(category: &str, threshold: f32) -> (Counts, Counts) {
     for pair in &pairs {
         if pair.split == Split::Tuning && pair.category == category {
             let score = scores[&pair.id];
-            plain.record(pair.label, score >= threshold);
+            plain.record(pair.label, score.prompts >= threshold);
             let served = serves(pair, score, threshold, &EnglishAnalyzer, &guards);
             guarded.record(pair.label, served);
         }
@@ -144,7 +149,19 @@ fn direction_guard_stops_direction_false_hits_and_keeps_true_hits() {
     assert_eq!(guarded.correct_hits, plain.correct_hits);
 }
 
-const CATEGORIES: [&str; 9] = [
+// No guard can stop these: both prompts have the same numbers, names, and dates. Only
+// comparing the passages that differ does.
+#[test]
+fn questions_about_one_text_are_told_apart() {
+    let (plain, guarded) = tuning_counts("shared_text");
+    assert!(plain.false_hits > 0);
+    assert_eq!(guarded.false_hits, 0);
+    // The price is shared_text-hit-12, which only means the same if one knows the text,
+    // and -07 and -11, whose passages are too short to tell that they are English.
+    assert_eq!(guarded.correct_hits, plain.correct_hits - 3);
+}
+
+const CATEGORIES: [&str; 10] = [
     "language",
     "number",
     "date",
@@ -154,6 +171,7 @@ const CATEGORIES: [&str; 9] = [
     "quote",
     "length",
     "follow_up",
+    "shared_text",
 ];
 
 fn pairs() -> Vec<Value> {

@@ -16,6 +16,27 @@ Numbers are compared with their units: `200mg` matches "200 milligrams", but not
 
 Numbers must keep their places too: "10 divided by 2" does not match "2 divided by 10". They may move together with their words, so "2 adults and 3 children" matches "3 children and 2 adults". The guard does not know when the order means nothing, so "2 plus 3" does not match "3 plus 2".
 
+## Long prompts
+
+Two different questions about the same text look alike, because most of the prompt is the same. So in prompts of more than twelve words, veracache leaves out what both share. Every passage that differs must then pass the threshold and all guards on its own:
+
+| Prompt | Compared |
+|---|---|
+| *(a long text)* Who built the mill? | Who built the mill? |
+| *(the same text)* Why did the farmers leave? | Why did the farmers leave? |
+
+If the difference is inside a sentence, up to four words before and after it are compared too. The score of a match is the lowest one among the whole prompts and these passages.
+
+Some prompts cannot be compared this way. They are rejected with the reason `passage`:
+
+- Only one of them has a certain sentence, such as "Answer in French."
+- The shared text is in another place.
+- A passage has more than 300 characters, or more than eight passages differ.
+
+This takes a second call to the embedder, and it cannot be turned off.
+
+## What they miss
+
 The guards compare features extracted from the text, not meaning. That makes them fast and predictable, and it means they miss things. See [Limits](limits.md).
 
 The same text always hits. Extra spaces do not count, but case does: "Turkey" and "turkey" are different.
