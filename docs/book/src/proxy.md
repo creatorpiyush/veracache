@@ -67,3 +67,9 @@ docker run -p 8080:8080 -v veracache:/data -e VERACACHE_ADMIN_TOKEN=change-me ve
 ```
 
 The volume keeps the embedding model, about 130 MB, between runs. The repository also has a `compose.yaml` that adds Redis.
+
+## What the local model needs
+
+The process takes about 600 MB of memory, and 1.5 GB once the model has read a prompt of 500 words. To measure it on your machine, run `cargo test -p veracache-embed --test memory -- --ignored --nocapture`.
+
+The model reads one prompt after the other, about 100 short ones per second on an Apple M4 Pro. If more arrive, a lookup that waits longer than `lookup_timeout_ms` is a miss, and the request goes upstream as usual. For more traffic, use a remote embedder, or several proxies that share a Redis or Postgres store.
