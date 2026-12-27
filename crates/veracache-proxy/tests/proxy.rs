@@ -16,15 +16,47 @@ use futures_util::{StreamExt, stream};
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use veracache::{Adaptive, Embedder, Result, Secret, StoreSettings};
+use veracache::{
+    Adaptive, CacheEntry, Candidate, DeleteFilter, Embedder, EntryId, Error, Feedback, Namespace,
+    Result, Secret, StoreSettings, VectorStore,
+};
 use veracache_proxy::{App, Config, TenantMode, TenantSource, router};
 
 const FRANCE: &str = "what is the capital of France?";
 const PARAPHRASE: &str = "tell me the capital of France";
 const GERMANY: &str = "what is the capital of Germany?";
 
+/// How something the proxy depends on behaves right now.
+#[derive(Debug, Clone, Copy, Default)]
+enum State {
+    #[default]
+    Works,
+    Fails,
+    Hangs,
+}
+
+/// Lets a test break a dependency, and repair it, while the proxy runs.
+#[derive(Clone, Default)]
+struct Health(Arc<Mutex<State>>);
+
+impl Health {
+    fn set(&self, state: State) {
+        *self.0.lock().unwrap() = state;
+    }
+
+    async fn check(&self) -> Result<()> {
+        let state = *self.0.lock().unwrap();
+        match state {
+            State::Works => Ok(()),
+            State::Fails => Err(Error::Store("it is down".into())),
+            State::Hangs => std::future::pending().await,
+        }
+    }
+}
+
 /// Puts every "capital" prompt close together, so only guards tell them apart.
-struct FakeEmbedder;
+#[derive(Default)]
+struct FakeEmbedder(Health);
 
 #[async_trait]
 impl Embedder for FakeEmbedder {
@@ -37,11 +69,57 @@ impl Embedder for FakeEmbedder {
     }
 
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.0.check().await?;
         let vector = |text: &String| match text.contains("capital") {
             true => vec![1.0, text.len() as f32 / 300.0],
             false => vec![-1.0, text.len() as f32],
         };
         Ok(texts.iter().map(vector).collect())
+    }
+}
+
+/// The configured store, which a test can break.
+struct FakeStore {
+    inner: Arc<dyn VectorStore>,
+    health: Health,
+}
+
+#[async_trait]
+impl VectorStore for FakeStore {
+    async fn upsert(&self, entry: CacheEntry) -> Result<()> {
+        self.health.check().await?;
+        self.inner.upsert(entry).await
+    }
+
+    async fn search(&self, ns: &Namespace, vector: &[f32], k: usize) -> Result<Vec<Candidate>> {
+        self.health.check().await?;
+        self.inner.search(ns, vector, k).await
+    }
+
+    async fn get_exact(&self, ns: &Namespace, key_hash: &[u8; 32]) -> Result<Option<CacheEntry>> {
+        self.health.check().await?;
+        self.inner.get_exact(ns, key_hash).await
+    }
+
+    async fn delete(&self, filter: DeleteFilter) -> Result<u64> {
+        self.health.check().await?;
+        self.inner.delete(filter).await
+    }
+
+    async fn record_feedback(
+        &self,
+        tenant_hash: &[u8; 32],
+        id: EntryId,
+        feedback: Feedback,
+    ) -> Result<bool> {
+        self.health.check().await?;
+        let recorded = self.inner.record_feedback(tenant_hash, id, feedback);
+        recorded.await
+    }
+
+    async fn purge_expired(&self) -> Result<u64> {
+        self.health.check().await?;
+        self.inner.purge_expired().await
     }
 }
 
@@ -58,6 +136,7 @@ struct Upstream {
     seen: Arc<Mutex<Vec<Seen>>>,
     /// Sends the stream's second half only after this many milliseconds.
     pause: Arc<AtomicUsize>,
+    health: Health,
 }
 
 impl Upstream {
@@ -72,6 +151,7 @@ impl Upstream {
     async fn answer(self, request: Request) -> Response {
         let (parts, body) = request.into_parts();
         let body = to_bytes(body, usize::MAX).await.unwrap();
+        self.health.check().await.unwrap();
         let number = {
             let mut seen = self.seen.lock().unwrap();
             seen.push(Seen {
@@ -96,6 +176,19 @@ impl Upstream {
                 .status(429)
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"error":{"message":"slow down"}}"#))
+                .unwrap();
+        }
+        if prompt.contains("breaks off") {
+            let start = Ok(r#"{"choices": [{"index": 0,"#);
+            let parts = [start, Err(std::io::Error::other("the connection broke"))];
+            // The pause lets the start leave before the connection breaks.
+            let parts = stream::iter(parts).then(|part| async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                part
+            });
+            return Response::builder()
+                .header("content-type", "application/json")
+                .body(Body::from_stream(parts))
                 .unwrap();
         }
         let answer = if prompt.contains("long") {
@@ -181,6 +274,8 @@ async fn listen(router: Router) -> SocketAddr {
 
 struct Harness {
     upstream: Upstream,
+    embedder: Health,
+    store: Health,
     base: String,
     client: Client,
 }
@@ -197,21 +292,30 @@ impl Harness {
         let mut config = Config::default();
         config.upstream.base_url = format!("http://{address}/api/v1");
         change(&mut config);
-        let store = config.cache.store(FakeEmbedder.dim()).await.unwrap();
-        let app = App::new(config, Arc::new(FakeEmbedder), store).unwrap();
+        let embedder = FakeEmbedder::default();
+        let store = FakeStore {
+            inner: config.cache.store(embedder.dim()).await.unwrap(),
+            health: Health::default(),
+        };
+        let healths = (embedder.0.clone(), store.health.clone());
+        let app = App::new(config, Arc::new(embedder), Arc::new(store)).unwrap();
         let address = listen(router(Arc::new(app))).await;
         Self {
             upstream,
+            embedder: healths.0,
+            store: healths.1,
             base: format!("http://{address}"),
             client: Client::new(),
         }
     }
 
     fn post(&self, path: &str, body: &Value) -> RequestBuilder {
-        self.client
-            .post(format!("{}{path}", self.base))
-            .bearer_auth("key-a")
-            .json(body)
+        self.post_as("key-a", path, body)
+    }
+
+    fn post_as(&self, key: &str, path: &str, body: &Value) -> RequestBuilder {
+        let request = self.client.post(format!("{}{path}", self.base));
+        request.bearer_auth(key).json(body)
     }
 
     fn ask(&self, prompt: &str) -> RequestBuilder {
@@ -910,4 +1014,222 @@ fn no_text_mode_writes_no_prompt_and_only_matches_exactly() {
     assert_eq!(results, ["MISS", "HIT", "MISS"]);
     assert!(content.contains("answer 1"), "the file is readable");
     assert!(!content.to_lowercase().contains("france"));
+}
+
+/// Sends a request that has to finish well within a second.
+async fn send_quickly(request: RequestBuilder) -> (String, String) {
+    let limit = Duration::from_secs(1);
+    let sent = tokio::time::timeout(limit, send(request)).await;
+    sent.expect("the caller is not kept waiting")
+}
+
+#[tokio::test]
+async fn a_broken_model_costs_misses_but_no_answers() {
+    for state in [State::Fails, State::Hangs] {
+        let proxy = Harness::with(|config| config.policy.lookup_timeout_ms = 100).await;
+        assert_eq!(result(proxy.ask(FRANCE)).await, "MISS");
+
+        proxy.embedder.set(state);
+        let same_text = send_quickly(proxy.ask(FRANCE)).await.0;
+        assert_eq!(same_text, "HIT", "{state:?}: the same text needs no model");
+        let (plain, body) = send_quickly(proxy.ask(PARAPHRASE)).await;
+        assert_eq!(
+            (plain.as_str(), content(&body).as_str()),
+            ("MISS", "answer 2"),
+            "{state:?}"
+        );
+        let (streamed, body) = send_quickly(proxy.ask_streaming(PARAPHRASE)).await;
+        assert_eq!(
+            (streamed.as_str(), streamed_content(&body).as_str()),
+            ("MISS", "answer 3"),
+            "{state:?}"
+        );
+
+        proxy.embedder.set(State::Works);
+        assert_eq!(result(proxy.ask(PARAPHRASE)).await, "HIT", "{state:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_broken_store_costs_misses_but_no_answers() {
+    for state in [State::Fails, State::Hangs] {
+        let proxy = Harness::with(|config| config.policy.lookup_timeout_ms = 100).await;
+        assert_eq!(result(proxy.ask(FRANCE)).await, "MISS");
+
+        proxy.store.set(state);
+        for number in 2..5 {
+            let (plain, body) = send_quickly(proxy.ask(FRANCE)).await;
+            let answer = format!("answer {number}");
+            assert_eq!(
+                (plain, content(&body)),
+                ("MISS".into(), answer),
+                "{state:?}"
+            );
+        }
+        let (streamed, body) = send_quickly(proxy.ask_streaming(FRANCE)).await;
+        assert_eq!(
+            (streamed.as_str(), streamed_content(&body).as_str()),
+            ("MISS", "answer 5"),
+            "{state:?}"
+        );
+        let stats = proxy.client.get(format!("{}/veracache/stats", proxy.base));
+        let stats: Value = stats.send().await.unwrap().json().await.unwrap();
+        assert!(stats["errors"].as_u64() >= Some(4), "{state:?}: {stats}");
+
+        proxy.store.set(State::Works);
+        let (repaired, body) = send(proxy.ask(FRANCE)).await;
+        assert_eq!(
+            (repaired.as_str(), content(&body).as_str()),
+            ("HIT", "answer 1"),
+            "{state:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn deleting_and_reporting_say_that_the_store_failed() {
+    let proxy = Harness::new().await;
+    send(proxy.ask(FRANCE)).await;
+    let hit = proxy.ask(FRANCE).send().await.unwrap();
+    let id = hit.headers()["x-veracache-entry-id"].to_str().unwrap();
+    proxy.store.set(State::Fails);
+
+    let url = format!("{}/veracache/entries?version=v1", proxy.base);
+    let deleted = proxy.client.delete(url).send().await.unwrap();
+    assert_eq!(deleted.status(), 503);
+    let report = json!({"entry_id": id, "correct": false});
+    let reported = proxy.post("/veracache/feedback", &report).send().await;
+    assert_eq!(reported.unwrap().status(), 503);
+}
+
+#[tokio::test]
+async fn stored_answers_are_served_while_the_upstream_is_down() {
+    let proxy = Harness::with(|config| config.upstream.idle_timeout_secs = 1).await;
+    send(proxy.ask(FRANCE)).await;
+    proxy.upstream.health.set(State::Hangs);
+
+    assert_eq!(send_quickly(proxy.ask(FRANCE)).await.0, "HIT");
+    assert_eq!(send_quickly(proxy.ask(PARAPHRASE)).await.0, "HIT");
+    let failed = proxy.ask(GERMANY).send().await.unwrap();
+    assert_eq!(failed.status(), 502);
+    let failed: Value = failed.json().await.unwrap();
+    assert_eq!(failed["error"]["message"], "the upstream request failed");
+
+    proxy.upstream.health.set(State::Works);
+    assert_eq!(result(proxy.ask(GERMANY)).await, "MISS", "not stored");
+    assert_eq!(result(proxy.ask(GERMANY)).await, "HIT");
+}
+
+#[tokio::test]
+async fn an_answer_that_breaks_off_is_an_error_and_is_not_stored() {
+    let proxy = Harness::new().await;
+    for _ in 0..2 {
+        let request = proxy.ask("write a text that breaks off");
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["x-veracache"], "MISS");
+        assert!(response.text().await.is_err(), "the caller can tell");
+    }
+    assert_eq!(proxy.upstream.calls(), 2);
+}
+
+#[tokio::test]
+async fn a_request_that_is_too_large_is_refused() {
+    let proxy = Harness::new().await;
+    let request = proxy.ask(&"x".repeat(65 << 20));
+    // The proxy may answer before it has read everything.
+    if let Ok(response) = request.send().await {
+        assert_eq!(response.status(), 413);
+    }
+    assert_eq!(proxy.upstream.calls(), 0);
+    assert_eq!(result(proxy.ask(FRANCE)).await, "MISS", "it still works");
+}
+
+/// Many clients, several keys, and both wordings of every question at once.
+/// The fake model finds all of them alike, so only the namespace and the guards
+/// keep the answers apart.
+async fn storm(change: impl FnOnce(&mut Config)) {
+    const COUNTRIES: [&str; 12] = [
+        "France", "Germany", "Spain", "Italy", "Norway", "Sweden", "Poland", "Greece", "Japan",
+        "Kenya", "Peru", "Chile",
+    ];
+    const WORKERS: usize = 32;
+    const ROUNDS: usize = 40;
+    let proxy = Arc::new(Harness::with(change).await);
+
+    // Asks one question and checks that its answer was made for the same key
+    // and the same country.
+    let ask = async |proxy: &Harness, key: usize, country: &str, form: usize| {
+        let key = format!("key-{key}");
+        let prompt = match form % 2 {
+            0 => format!("what is the capital of {country}?"),
+            _ => format!("tell me the capital of {country}"),
+        };
+        let stream = form % 4 > 1;
+        let extra = json!({"stream": stream, "stream_options": {"include_usage": true}});
+        let extra = if stream { extra } else { json!({}) };
+        let request = proxy.post_as(&key, "/v1/chat/completions", &chat(&prompt, extra));
+        let (result, body) = send(request).await;
+        let answer = match stream {
+            true => streamed_content(&body),
+            false => content(&body),
+        };
+        let number: usize = answer.strip_prefix("answer ").unwrap().parse().unwrap();
+        let made_for = proxy.upstream.seen.lock().unwrap()[number - 1].clone();
+        let bearer = format!("Bearer {key}");
+        assert_eq!(made_for.headers["authorization"], bearer, "{prompt}");
+        let body = String::from_utf8_lossy(&made_for.body).into_owned();
+        assert!(body.contains(country), "{prompt} got the answer to {body}");
+        result
+    };
+
+    let workers = (0..WORKERS).map(|worker| {
+        let proxy = proxy.clone();
+        tokio::spawn(async move {
+            let mut hits = 0;
+            for round in 0..ROUNDS {
+                // Every key asks about every country, in every form.
+                let number = worker * 31 + round * 17;
+                let country = COUNTRIES[number % COUNTRIES.len()];
+                let result = ask(&proxy, round % 3, country, number / 5).await;
+                hits += usize::from(result == "HIT");
+            }
+            hits
+        })
+    });
+    let mut hits = 0;
+    for worker in workers.collect::<Vec<_>>() {
+        hits += worker.await.unwrap();
+    }
+
+    let total = WORKERS * ROUNDS;
+    assert_eq!(proxy.upstream.calls(), total - hits, "one call per miss");
+    let stats = proxy.client.get(format!("{}/veracache/stats", proxy.base));
+    let stats: Value = stats.send().await.unwrap().json().await.unwrap();
+    let count = |name: &str| stats[name].as_u64().unwrap() as usize;
+    assert_eq!(count("exact_hits") + count("semantic_hits"), hits);
+    assert_eq!(count("misses"), total - hits);
+    assert_eq!((count("errors"), count("bypasses")), (0, 0));
+    for (number, country) in COUNTRIES.iter().enumerate() {
+        ask(&proxy, number % 3, country, 0).await;
+        assert_eq!(ask(&proxy, number % 3, country, 0).await, "HIT");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_callers_at_once_get_their_own_answers() {
+    storm(|_| {}).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_callers_at_once_share_one_sqlite_file() {
+    let path = std::env::temp_dir().join(format!("veracache-{}-storm.db", std::process::id()));
+    let store = StoreSettings::Sqlite {
+        path: path.clone(),
+        max_entries: 1_000,
+    };
+    storm(|config| config.cache.store = store).await;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
 }
