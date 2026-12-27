@@ -87,7 +87,13 @@ fn create_private(path: &Path) -> Result<()> {
     options.append(true).create(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path).map(|_| ()).map_err(store_error)
+    match options.open(path) {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            let path = path.display();
+            Err(Error::Store(format!("cannot open {path}: {error}")))
+        }
+    }
 }
 
 async fn create_table(connection: &mut SqliteConnection) -> Result<()> {

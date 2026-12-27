@@ -39,7 +39,8 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     let upstream = config.upstream.base_url.clone();
     let app = Arc::new(App::new(config, embedder, store)?);
 
-    let listener = TcpListener::bind(listen).await?;
+    let listener = TcpListener::bind(listen).await;
+    let listener = listener.map_err(|error| format!("cannot listen on {listen}: {error}"))?;
     tracing::info!(address = %listener.local_addr()?, upstream, "listening");
     tokio::spawn(purge(app.clone()));
     axum::serve(listener, router(app))
