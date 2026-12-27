@@ -37,6 +37,7 @@ Generated from the commit messages by [git-cliff](https://git-cliff.org).
 - Never mix up 5² and 52, or x² and x³
 - guard: Compare numbers with their units, as in 200mg and 800mg
 - guard: Notice numbers that trade places, as in 10 / 2 and 2 / 10
+- core: Compare what differs, not the text that two prompts share
 
 ### Faster
 
