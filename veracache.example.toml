@@ -30,7 +30,7 @@ format = "text"                     # or json
 level = "info"                      # "info,veracache::decision=debug" logs every decision
 
 [cache]
-threshold = 0.88
+threshold = 0.88                    # higher serves fewer wrong answers, and fewer answers
 k = 5
 prior_turns = 0                     # 0 caches single questions only, never follow-ups
 store_prompt_text = true            # false keeps prompts out of the store; only exact matches then hit

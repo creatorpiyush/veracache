@@ -29,9 +29,13 @@ request → exact match? → embed → nearest neighbours → threshold
         → all pass: HIT    any veto: MISS, ask the LLM
 ```
 
-If veracache cannot show a hit is safe, it treats it as a miss. A miss costs a little money. A false hit costs trust.
+If a guard finds any reason for doubt, the request is a miss. A miss costs a little money. A false hit costs trust.
+
+The guards do not see everything. Other words can change an answer too, and [questions that other people wrote](#on-questions-that-other-people-wrote) show how often that goes wrong.
 
 ## Results
+
+### On difficult pairs
 
 False-hit results on the held-out golden split at threshold 0.88 with bge-small-en-v1.5: 70 pairs, 35 should-hit and 35 should-miss. No guard was tuned on it. It was run after tuning, and again after each later guard fix, with the same results. The `language` and `shared_text` categories were added later. `shared_text` is two questions about the same text.
 
@@ -54,6 +58,27 @@ Reproduce with `cargo run -p veracache-eval --example guarded held_out 0.88`.
 Read these numbers with care. The suite is small and self-authored, so 22 false hits stopped is not a production false-hit rate. At 0.88, similarity alone stops every entity, quote, and length false hit in this split, so it does not exercise those three guards. Run your own logs through `veracache eval` before trusting it.
 
 Prompts that are not English get exact matches only, because the guards only understand English. That is why `language` hit recall is 0%. Of its 7 should-hit pairs, similarity alone served 3, and the language check refuses all 3: a French and a Chinese paraphrase, refused on purpose, and "npm ERR ERESOLVE fix", short English jargon the check cannot recognize. Every other category has the same recall as before the language check.
+
+### On questions that other people wrote
+
+The suite above is difficult on purpose. Ordinary questions mostly differ in ordinary words, and no guard looks at those. There the threshold matters more than the guards. This is veracache on public data that nothing was tuned on:
+
+| Threshold | 0.88, the default | 0.92 | 0.95 |
+|---|---|---|---|
+| **3,000 pairs from Quora:** hits that people marked as a different question | 22.7% | 16.2% | 10.0% |
+| Same questions found | 54.3% | 40.1% | 26.2% |
+| **3,000 questions of bank customers:** hits from another topic | 10.6% | 4.3% | 2.0% |
+| Served from the cache | 55.9% | 36.8% | 19.7% |
+| **3,000 requests to an assistant:** hits from another topic | 5.3% | 2.1% | 1.7% |
+| Served from the cache | 30.5% | 18.8% | 9.7% |
+
+On the Quora pairs, similarity alone with a slightly higher threshold does as well as veracache: at 0.90, 21.9% of its hits are marked as a different question, and it finds 56.9% of the same ones.
+
+People marked these questions quickly. Many pairs that they marked as different could share an answer, and two questions about one topic can still need different answers. So use the numbers to compare settings, not as the exact share of wrong answers. To repeat them:
+
+```sh
+python3 eval/public.py 0.92
+```
 
 ### Speed
 

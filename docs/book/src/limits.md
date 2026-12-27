@@ -6,6 +6,8 @@ A guard pipeline lowers the risk of a wrong answer. It does not remove it.
 
 **Questions that differ in one common word get mixed up.** One test asks 865 different questions that look alike, with the default settings and the local model. Where a guard can tell them apart, such as countries, years, amounts, or routes, none of 488 got a wrong answer. Where one common word makes the difference, 128 of 377 did. "Is it safe to take 800 mg of aspirin?" got the answer about ibuprofen. If your prompts come from a template like that, or if a wrong answer can do harm, use exact matches only. To repeat the test, run `cargo test -p veracache --test crowd -- --ignored --nocapture`.
 
+**The guards refuse good matches too.** The word after *to* counts as a destination, even if it is a verb. So "I want to stop my account" does not match "I want to close my account". The same rule keeps "how to lose weight fast" apart from "how to gain weight fast".
+
 **Long prompts match less often.** Two of them match only if every passage that differs would match [on its own](guards.md#long-prompts). That loses some good matches:
 
 - One prompt has a sentence that the other lacks, even if it is only "Thanks!".
@@ -26,4 +28,4 @@ A guard pipeline lowers the risk of a wrong answer. It does not remove it.
 
 **No protection against your own callers.** Within one tenant, a caller can store an answer that others will get, or send false feedback.
 
-**The published numbers are small.** The test suite has a few hundred pairs, written by the author. Zero false hits there does not mean zero in production.
+**The default threshold is not strict.** The golden suite has a few hundred pairs, written by the author. Zero false hits there does not mean zero in production. On 3,000 pairs of real questions from Quora, people had marked 22.7% of the hits as a different question. At 0.92 it was 16.2%, and at 0.95 it was 10.0%, with less than half of the hits. Try [your own log](eval.md) or [public questions](eval.md#try-it-on-public-questions) before you choose.
