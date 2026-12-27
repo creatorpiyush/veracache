@@ -4810,11 +4810,13 @@ dependencies = [
 name = "veracache-cli"
 version = "0.1.0"
 dependencies = [
+ "reqwest",
  "serde_json",
  "tokio",
  "veracache",
  "veracache-eval",
  "veracache-proxy",
+ "wiremock",
 ]
 
 [[package]]
