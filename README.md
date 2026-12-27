@@ -25,6 +25,7 @@ Similarity finds candidates. A guard pipeline decides.
 ```
 request → exact match? → embed → nearest neighbours → threshold
         → guards: number, date, negation, direction, entity, quote, length
+        → long prompts: threshold and guards again, for each passage that differs
         → all pass: HIT    any veto: MISS, ask the LLM
 ```
 
@@ -32,7 +33,7 @@ If veracache cannot show a hit is safe, it treats it as a miss. A miss costs a l
 
 ## Results
 
-False-hit results on the held-out golden split at threshold 0.88 with bge-small-en-v1.5: 62 pairs, 31 should-hit and 31 should-miss. No guard was tuned on it. It was run after tuning, and again after each later guard fix, with the same results. The `language` category was added later.
+False-hit results on the held-out golden split at threshold 0.88 with bge-small-en-v1.5: 70 pairs, 35 should-hit and 35 should-miss. No guard was tuned on it. It was run after tuning, and again after each later guard fix, with the same results. The `language` and `shared_text` categories were added later. `shared_text` is two questions about the same text.
 
 | Category | False-hit rate, threshold only | False-hit rate, guarded | Hit recall, threshold only | Hit recall, guarded |
 |---|---|---|---|---|
@@ -45,11 +46,12 @@ False-hit results on the held-out golden split at threshold 0.88 with bge-small-
 | negation | 50.0% | 0.0% | 100.0% | 66.7% |
 | number | 40.0% | 0.0% | 100.0% | 100.0% |
 | quote | 0.0% | 0.0% | 100.0% | 100.0% |
-| **All** | **40.9%** | **0.0%** | **83.9%** | **71.0%** |
+| shared_text | 50.0% | 0.0% | 100.0% | 75.0% |
+| **All** | **42.3%** | **0.0%** | **85.7%** | **71.4%** |
 
 Reproduce with `cargo run -p veracache-eval --example guarded held_out 0.88`.
 
-Read these numbers with care. The suite is small and self-authored, so 18 false hits stopped is not a production false-hit rate. At 0.88, similarity alone stops every entity, quote, and length false hit in this split, so it does not exercise those three guards. Run your own logs through `veracache eval` before trusting it.
+Read these numbers with care. The suite is small and self-authored, so 22 false hits stopped is not a production false-hit rate. At 0.88, similarity alone stops every entity, quote, and length false hit in this split, so it does not exercise those three guards. Run your own logs through `veracache eval` before trusting it.
 
 Prompts that are not English get exact matches only, because the guards only understand English. That is why `language` hit recall is 0%. Of its 7 should-hit pairs, similarity alone served 3, and the language check refuses all 3: a French and a Chinese paraphrase, refused on purpose, and "npm ERR ERESOLVE fix", short English jargon the check cannot recognize. Every other category has the same recall as before the language check.
 
@@ -62,7 +64,7 @@ Prompts that are not English get exact matches only, because the guards only und
 | Embedding a short prompt | 7.7 ms | 13 ms | `cargo bench -p veracache --bench embed` |
 | What the proxy adds to a miss | 0.5 ms | 1.0 ms | `cargo bench -p veracache-proxy --bench overhead` |
 
-Measured on an Apple M4 Pro that was doing other work too. All but the third use synthetic vectors, so they leave out embedding time. The lookups use four-word prompts, so real prompts will cost more.
+Measured on an Apple M4 Pro that was doing other work too. All but the third use synthetic vectors, so they leave out embedding time. The lookups use four-word prompts, so real prompts will cost more. Prompts of more than twelve words can also need a second embedding call.
 
 ## Works today
 

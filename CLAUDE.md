@@ -38,7 +38,7 @@ uvx maturin build -m crates/veracache-py/Cargo.toml --out dist && uv run --isola
 
 Cargo workspace under `crates/`: `veracache-core` (types, traits, lookup pipeline, config) sits at the center. `-embed`, `-store`, and `-guard` implement its traits. `veracache` is the facade that composes them from config. `-eval`, `-proxy` (axum, OpenAI-compatible, a library), `-cli` (the only binary), `-node` (napi-rs), and `-py` (PyO3) sit on top. Both bindings are thin wrappers over `veracache::JsonCache`; put shared behavior there.
 
-Lookup flow: cacheability check, normalize, build namespace, exact lookup (blake3), analyze, embed, ANN top-k, threshold filter, guards (all must pass), optional rerank, then best surviving candidate is a hit. On a miss, call upstream and store only clean responses. Every decision emits a `tracing` trace, which powers `veracache inspect` and the eval report.
+Lookup flow: cacheability check, normalize, build namespace, exact lookup (blake3), analyze, embed, ANN top-k, threshold filter, guards (all must pass), the same two checks for each passage in which long prompts differ, optional rerank, then best surviving candidate is a hit. On a miss, call upstream and store only clean responses. Every decision emits a `tracing` trace, which powers `veracache inspect` and the eval report.
 
 Invariants that span crates:
 

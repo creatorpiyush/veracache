@@ -33,7 +33,7 @@ fn main() -> Result<(), LoadError> {
         let threshold = 0.80 + step as f32 * 0.02;
         let mut counts = Counts::default();
         for pair in &selected {
-            counts.record(pair.label, scores[&pair.id] >= threshold);
+            counts.record(pair.label, scores[&pair.id].prompts >= threshold);
         }
         println!(
             "{threshold:>9.2}  {:>14}  {:>10}  {:>10}  {:>12}",
@@ -49,7 +49,7 @@ fn main() -> Result<(), LoadError> {
         categories
             .entry(&pair.category)
             .or_default()
-            .record(pair.label, scores[&pair.id] >= REPORT_THRESHOLD);
+            .record(pair.label, scores[&pair.id].prompts >= REPORT_THRESHOLD);
     }
     println!("\nby category at {REPORT_THRESHOLD:.2}");
     println!("category    false-hit rate  hit recall");

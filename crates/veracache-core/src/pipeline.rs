@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -9,8 +10,8 @@ use crate::context::is_system;
 use crate::{
     Adaptive, Analyzed, Analyzer, CacheEntry, ChatMessage, ContextMode, DeleteFilter, Embedder,
     EntryId, Error, Feedback, Guard, LanguageCheck, Namespace, NamespaceParts, RejectReason,
-    ResponseMeta, Result, VectorStore, context_fingerprint, fold_variants, key_hash, normalize,
-    tenant_hash,
+    ResponseMeta, Result, VectorStore, context_fingerprint, differing_passages, fold_variants,
+    key_hash, normalize, tenant_hash,
 };
 
 /// Lookup settings.
@@ -93,7 +94,7 @@ pub struct SetOptions {
 pub struct Hit {
     /// The stored entry.
     pub entry: CacheEntry,
-    /// Similarity to the query. 1.0 for an exact hit.
+    /// Similarity to the query, as in [`CandidateTrace::score`]. 1.0 for an exact hit.
     pub score: f32,
     /// Whether the hit came from the exact path.
     pub exact: bool,
@@ -118,7 +119,8 @@ pub struct Lookup {
 pub struct CandidateTrace {
     /// The candidate's entry.
     pub id: EntryId,
-    /// Similarity to the query.
+    /// Similarity to the query. If guards ran, it is the lowest one among the whole
+    /// prompts and the [passages](differing_passages) in which they differ.
     pub score: f32,
     /// Similarity this candidate needed.
     pub threshold: f32,
@@ -380,12 +382,19 @@ impl Cache {
             return Ok(());
         }
         let guards = self.route_guards.get(route).unwrap_or(&self.guards);
-        let vector = self.embed(&key.normalized).await?;
+        let vector = self
+            .embed(slice::from_ref(&key.normalized))
+            .await?
+            .remove(0);
         let candidates = self
             .store
             .search(&key.namespace, &vector, self.config.k)
             .await?;
 
+        // Everything that needs no embedding comes first, so that one call can embed all
+        // passages. To a remote embedder, each call is a round trip.
+        let mut checked = Vec::new();
+        let mut open = true;
         for candidate in candidates {
             // Most specific first: the entry's own, then its route's, then the
             // global one. A caller can only raise it.
@@ -393,21 +402,48 @@ impl Cache {
                 adaptive.threshold(configured, &candidate.entry.evidence)
             });
             let threshold = at_least(learned, options);
-            let is_near = |a: Adaptive| (a.floor..learned).contains(&candidate.score);
-            let near = self.config.adaptive.is_some_and(is_near);
-            let open = lookup.hit.is_none();
-            let rejects = if open && (near || candidate.score >= threshold) {
-                self.rejects(&query, &candidate.entry, guards)
-            } else {
-                Vec::new()
-            };
-            let passed = open && rejects.is_empty();
+            let near = self
+                .config
+                .adaptive
+                .map_or(0.0..0.0, |adaptive| adaptive.floor..learned);
+            // None if it was not checked. Such a candidate never passes.
+            let mut rejects = None;
+            let mut passages = Vec::new();
+            if open && (near.contains(&candidate.score) || candidate.score >= threshold) {
+                let mut reasons = self.rejects(&query, &candidate.entry, guards);
+                if let (true, Some(text)) = (reasons.is_empty(), &candidate.entry.prompt_text) {
+                    (passages, reasons) = self.passages(&key.normalized, text, guards)?;
+                }
+                // The first sure hit ends the search.
+                open = candidate.score < threshold || !reasons.is_empty() || !passages.is_empty();
+                rejects = Some(reasons);
+            }
+            checked.push((candidate, threshold, near, rejects, passages));
+        }
+
+        let texts = checked.iter().flat_map(|(.., passages)| passages.concat());
+        let texts = Vec::from_iter(texts.collect::<BTreeSet<_>>());
+        if !texts.is_empty() {
+            let vectors = self.embed(&texts).await?;
+            let vectors: HashMap<_, _> = texts.iter().zip(vectors).collect();
+            for (candidate, .., passages) in &mut checked {
+                for [query, stored] in &*passages {
+                    let pairs = vectors[query].iter().zip(&vectors[stored]);
+                    let similarity = pairs.map(|(a, b)| a * b).sum();
+                    candidate.score = candidate.score.min(similarity);
+                }
+            }
+            checked.sort_by(|(a, ..), (b, ..)| b.score.total_cmp(&a.score));
+        }
+
+        for (candidate, threshold, near, rejects, _) in checked {
+            let passed = lookup.hit.is_none() && rejects.as_ref().is_some_and(Vec::is_empty);
             let accepted = passed && candidate.score >= threshold;
             decision.candidates.push(CandidateTrace {
                 id: candidate.entry.id,
                 score: candidate.score,
                 threshold,
-                rejects,
+                rejects: rejects.unwrap_or_default(),
                 accepted,
             });
             let found = Hit {
@@ -420,7 +456,7 @@ impl Cache {
                 lookup.hit = Some(found);
                 // There will be no upstream answer to compare them with.
                 lookup.near_misses.clear();
-            } else if passed && near {
+            } else if passed && near.contains(&found.score) {
                 lookup.near_misses.push(found);
             }
         }
@@ -452,10 +488,31 @@ impl Cache {
                 false => vec![RejectReason::new("features", "stored without text")],
             };
         }
-        guards
-            .iter()
-            .filter_map(|guard| guard.check(query, features).err())
-            .collect()
+        conflicts(query, features, guards)
+    }
+
+    /// Finds the passages in which two prompts differ, because a text that both share
+    /// makes any two prompts similar. Returns those that are left to compare by similarity,
+    /// or else the reasons against a hit.
+    fn passages(
+        &self,
+        query: &str,
+        stored: &str,
+        guards: &[Arc<dyn Guard>],
+    ) -> Result<(Vec<[String; 2]>, Vec<RejectReason>)> {
+        let mut passages = match differing_passages(query, stored) {
+            Ok(passages) => passages,
+            Err(reason) => return Ok((Vec::new(), vec![reason])),
+        };
+        let mut rejects = Vec::new();
+        for [query, stored] in &passages {
+            let query = self.analyzer.analyze(query)?;
+            rejects.extend(conflicts(&query, &self.analyzer.analyze(stored)?, guards));
+        }
+        if !rejects.is_empty() {
+            passages.clear();
+        }
+        Ok((passages, rejects))
     }
 
     async fn store_entry(
@@ -467,7 +524,10 @@ impl Cache {
         options: SetOptions,
     ) -> Result<()> {
         let mut analyzed = self.analyzer.analyze(&key.normalized)?;
-        let embedding = self.embed(&key.normalized).await?;
+        let embedding = self
+            .embed(slice::from_ref(&key.normalized))
+            .await?
+            .remove(0);
         let mut prompt_text = Some(key.normalized.clone());
         if !self.config.store_text {
             prompt_text = None;
@@ -499,14 +559,30 @@ impl Cache {
             .await
     }
 
-    async fn embed(&self, text: &str) -> Result<Vec<f32>> {
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         // To a model, all words in wide or bold letters are the same unknown word.
-        let vectors = self.embedder.embed(&[fold_variants(text)]).await?;
-        match <[Vec<f32>; 1]>::try_from(vectors) {
-            Ok([vector]) if vector.len() == self.embedder.dim() => unit_vector(vector),
-            _ => Err(Error::Embed("unexpected embedding shape".into())),
+        let texts: Vec<String> = texts.iter().map(|text| fold_variants(text)).collect();
+        let vectors = self.embedder.embed(&texts).await?;
+        let dim = self.embedder.dim();
+        if vectors.len() != texts.len() || vectors.iter().any(|vector| vector.len() != dim) {
+            return Err(Error::Embed("unexpected embedding shape".into()));
+        }
+        vectors.into_iter().map(unit_vector).collect()
+    }
+}
+
+/// Why two texts must not share an answer. Guards extract nothing from a language they
+/// don't cover, so they would pass it.
+fn conflicts(query: &Analyzed, stored: &Analyzed, guards: &[Arc<dyn Guard>]) -> Vec<RejectReason> {
+    for side in [query, stored] {
+        if !side.language.is_supported() {
+            return vec![RejectReason::new("language", side.language.to_string())];
         }
     }
+    let conflicts = guards
+        .iter()
+        .filter_map(|guard| guard.check(query, stored).err());
+    conflicts.collect()
 }
 
 // f32::max ignores NaN, so a NaN from a caller changes nothing.
@@ -548,6 +624,8 @@ mod tests {
     struct FakeEmbedder {
         calls: AtomicU64,
         reply: Mutex<Option<Vec<Vec<f32>>>>,
+        /// Vectors for texts that contain a word. The first match counts.
+        by_word: Mutex<Vec<(&'static str, Vec<f32>)>>,
     }
 
     #[async_trait]
@@ -562,8 +640,15 @@ mod tests {
 
         async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            let reply = self.reply.lock().unwrap().clone();
-            Ok(reply.unwrap_or_else(|| vec![vec![3.0, 4.0]; texts.len()]))
+            if let Some(reply) = self.reply.lock().unwrap().clone() {
+                return Ok(reply);
+            }
+            let by_word = self.by_word.lock().unwrap();
+            let vector = |text: &String| {
+                let known = by_word.iter().find(|(word, _)| text.contains(word));
+                known.map_or(vec![3.0, 4.0], |(_, vector)| vector.clone())
+            };
+            Ok(texts.iter().map(vector).collect())
         }
     }
 
@@ -646,8 +731,10 @@ mod tests {
             if self.failing.load(Ordering::SeqCst) {
                 return Err(Error::Analyze("broken".into()));
             }
-            // "foreign" in a prompt stands in for a language guards don't cover.
-            let language = if text.contains("foreign") {
+            // "foreign" in a prompt stands in for a language guards don't cover. A
+            // long text around "mixed" hides that it is one, too.
+            let is_short = text.split(' ').count() < 10;
+            let language = if text.contains("foreign") || is_short && text.contains("mixed") {
                 LanguageCheck::NonLatinScript
             } else {
                 LanguageCheck::Supported
@@ -1092,6 +1179,24 @@ mod tests {
         assert!(near_misses(off, 0.85).await.is_empty());
     }
 
+    // Each entry learns its own threshold, so the next one can be a hit.
+    #[tokio::test]
+    async fn a_near_miss_does_not_end_the_search() {
+        let harness = Harness::new(adaptive());
+        stored_with_score(&harness, &["one", "two"]).await;
+        harness.store.entries.lock().unwrap()[1].evidence = vec![Evidence {
+            level: 85,
+            correct: 100,
+            wrong: 0,
+        }];
+        *harness.store.score.lock().unwrap() = 0.86;
+        let query = [msg("user", "query")];
+        let options = LookupOptions::default();
+        let lookup = harness.cache.decide_with(&request(&query), options).await;
+        assert_eq!(lookup.hit.unwrap().entry.prompt_text.unwrap(), "two");
+        assert!(lookup.near_misses.is_empty(), "no answer to compare with");
+    }
+
     #[tokio::test]
     async fn entry_id_is_stable_for_the_same_key_only() {
         let harness = Harness::new(CacheConfig::default());
@@ -1335,6 +1440,162 @@ mod tests {
         assert!(guard.seen.lock().unwrap().is_empty());
     }
 
+    const TEXT: &str = "The old mill by the river was a quiet place. Farmers met there after \
+        work and talked about the weather.";
+
+    /// Stores a question about [`TEXT`], then asks another one. Vector search scores 0.97.
+    async fn ask_about_text(harness: &Harness, stored: &str, query: &str) -> Lookup {
+        stored_with_score(harness, &[&format!("{TEXT} {stored}")]).await;
+        *harness.store.score.lock().unwrap() = 0.97;
+        let query = [msg("user", &format!("{TEXT} {query}"))];
+        let options = LookupOptions::default();
+        harness.cache.decide_with(&request(&query), options).await
+    }
+
+    // The bug: a long text that both share makes any two questions about it similar.
+    #[tokio::test]
+    async fn two_questions_about_one_text_are_not_similar() {
+        let harness = Harness::new(CacheConfig::default());
+        *harness.embedder.by_word.lock().unwrap() =
+            vec![("Who built", vec![1.0, 0.0]), ("Why did", vec![0.6, 0.8])];
+        let lookup = ask_about_text(&harness, "Who built it?", "Why did they leave?").await;
+
+        assert_eq!((lookup.decision.outcome, lookup.hit), (Outcome::Miss, None));
+        let candidate = &lookup.decision.candidates[0];
+        assert!((candidate.score - 0.6).abs() < 1e-6, "{}", candidate.score);
+        assert!(candidate.rejects.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_question_about_one_text_is_a_hit() {
+        let harness = Harness::new(CacheConfig::default());
+        *harness.embedder.by_word.lock().unwrap() = vec![
+            ("Who built", vec![1.0, 0.0]),
+            ("the builder", vec![0.96, 0.28]),
+        ];
+        let lookup = ask_about_text(&harness, "Who built it?", "Who was the builder?").await;
+
+        assert_eq!(lookup.decision.outcome, Outcome::SemanticHit);
+        // The lowest score counts, also for feedback about this hit.
+        let score = lookup.hit.unwrap().score;
+        assert!((score - 0.96).abs() < 1e-6, "{score}");
+    }
+
+    // The text can hold the words that a guard looks for, on both sides.
+    #[tokio::test]
+    async fn guards_check_the_passages_that_differ() {
+        let guard = VetoWord::new("nothing");
+        let harness = Harness::guarded(CacheConfig::default(), vec![guard.clone()]);
+        let lookup = ask_about_text(&harness, "Is it old?", "Is it not old?").await;
+        assert_eq!(lookup.decision.outcome, Outcome::SemanticHit);
+        let seen = guard.seen.lock().unwrap();
+        let passages = ("Is it not old?".to_string(), "Is it old?".to_string());
+        assert_eq!((seen.len(), &seen[1]), (2, &passages));
+    }
+
+    // Guards find nothing in such a question, so they would let it pass.
+    #[tokio::test]
+    async fn an_english_text_does_not_cover_for_a_foreign_question() {
+        let harness = Harness::new(CacheConfig::default());
+        let lookup = ask_about_text(&harness, "Who built it?", "Who built it, mixed?").await;
+        assert_eq!(lookup.decision.outcome, Outcome::Miss);
+        assert_eq!(lookup.decision.candidates[0].rejects[0].guard, "language");
+        assert_eq!(harness.embed_calls(), 2, "none after a conflict");
+    }
+
+    #[tokio::test]
+    async fn the_least_similar_passage_decides() {
+        let ask = |built: &str, old: &str| format!("Who {built} it? {TEXT} Is it {old}?");
+        for word in ["built", "old"] {
+            let harness = Harness::new(CacheConfig::default());
+            *harness.embedder.by_word.lock().unwrap() = vec![(word, vec![1.0, 0.0])];
+            let lookup = ask_about_text(&harness, &ask("built", "old"), &ask("made", "new")).await;
+            assert_eq!(lookup.decision.outcome, Outcome::Miss, "{word}");
+            let score = lookup.decision.candidates[0].score;
+            assert!((score - 0.6).abs() < 1e-6, "{word}: {score}");
+        }
+    }
+
+    #[tokio::test]
+    async fn more_text_on_one_side_is_a_rejection() {
+        let harness = Harness::new(CacheConfig::default());
+        let lookup = ask_about_text(&harness, "Who built it?", "Who built it? In French.").await;
+        assert_eq!(lookup.decision.outcome, Outcome::Miss);
+        assert_eq!(
+            lookup.decision.candidates[0].rejects,
+            [RejectReason::new("passage", "text on one side only")]
+        );
+    }
+
+    #[tokio::test]
+    async fn passages_that_cannot_be_embedded_are_a_counted_miss() {
+        let harness = Harness::new(CacheConfig::default());
+        let zero = vec![0.0, 0.0];
+        *harness.embedder.by_word.lock().unwrap() = vec![(TEXT, vec![1.0, 0.0]), ("Why", zero)];
+        let lookup = ask_about_text(&harness, "Who built it?", "Why did they leave?").await;
+        assert!(matches!(lookup.decision.outcome, Outcome::Failed(_)));
+        assert_eq!(harness.cache.error_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_long_prompts_need_a_second_embedding() {
+        let harness = Harness::new(CacheConfig::default());
+        stored_with_score(&harness, &["How do I change the oil?"]).await;
+        let query = [msg("user", "How can I change the oil?")];
+        assert!(harness.cache.get(&request(&query)).await.is_some());
+        assert_eq!(harness.embed_calls(), 2, "one for each prompt");
+
+        let harness = Harness::new(CacheConfig::default());
+        ask_about_text(&harness, "Who built it?", "Who made it?").await;
+        assert_eq!(harness.embed_calls(), 3, "one more for both passages");
+        ask_about_text(&harness, "Who owns it?", "Who made it?").await;
+        assert_eq!(harness.embed_calls(), 6, "none for an entry after the hit");
+    }
+
+    // The vector search compares whole prompts, so its order says little here.
+    #[tokio::test]
+    async fn the_most_similar_question_wins() {
+        let harness = Harness::new(CacheConfig::default());
+        *harness.embedder.by_word.lock().unwrap() = vec![
+            ("Who built", vec![1.0, 0.0]),
+            ("Who made", vec![0.75, 0.6614]),
+            ("the builder", vec![0.96, 0.28]),
+        ];
+        stored_with_score(&harness, &[&format!("{TEXT} Who made it?")]).await;
+        let lookup = ask_about_text(&harness, "Who built it?", "Who was the builder?").await;
+        let hit = lookup.hit.unwrap();
+        assert!(hit.entry.prompt_text.unwrap().ends_with("Who built it?"));
+        let scores = lookup.decision.candidates.iter().map(|c| c.score);
+        let scores: Vec<_> = scores.map(|score| (score * 100.0).round()).collect();
+        assert_eq!(scores, [96.0, 91.0], "best score first");
+    }
+
+    // To a remote embedder, each call is a round trip.
+    #[tokio::test]
+    async fn one_call_embeds_the_passages_of_all_candidates() {
+        let harness = Harness::new(CacheConfig::default());
+        *harness.embedder.by_word.lock().unwrap() = vec![("Why", vec![1.0, 0.0])];
+        let stored = ["Who built it?", "Who made it?"].map(|question| format!("{TEXT} {question}"));
+        stored_with_score(&harness, &[&stored[0], &stored[1]]).await;
+        let lookup = ask_about_text(&harness, "Is it old?", "Why did they leave?").await;
+        assert_eq!(lookup.decision.outcome, Outcome::Miss);
+        assert_eq!(lookup.decision.candidates.len(), 3);
+        assert_eq!(harness.embed_calls(), 3 + 2, "two for the lookup");
+    }
+
+    #[tokio::test]
+    async fn near_misses_are_judged_by_their_passages() {
+        for (similarity, near) in [(0.8, 1), (0.6, 0)] {
+            let harness = Harness::new(adaptive());
+            let other = vec![similarity, (1.0f32 - similarity * similarity).sqrt()];
+            *harness.embedder.by_word.lock().unwrap() =
+                vec![("Who built", vec![1.0, 0.0]), ("Who made", other)];
+            let lookup = ask_about_text(&harness, "Who built it?", "Who made it?").await;
+            assert_eq!(lookup.decision.outcome, Outcome::Miss, "{similarity}");
+            assert_eq!(lookup.near_misses.len(), near, "{similarity}");
+        }
+    }
+
     #[tokio::test]
     async fn exact_hits_skip_analysis_and_guards() {
         let guard = VetoWord::new("stored");
@@ -1437,6 +1698,20 @@ mod tests {
                 outcome: Outcome::SemanticHit,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn guards_check_every_candidate_up_to_the_first_hit() {
+        let guard = VetoWord::new("blocked");
+        let harness = Harness::guarded(loose(), vec![guard.clone()]);
+        let stored = ["blocked one", "blocked two", "safe three", "safe four"];
+        stored_with_score(&harness, &stored).await;
+
+        let query = [msg("user", "query")];
+        let hit = harness.cache.get(&request(&query)).await.unwrap();
+
+        assert_eq!(hit.entry.prompt_text.unwrap(), "safe three");
+        assert_eq!(guard.seen.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]

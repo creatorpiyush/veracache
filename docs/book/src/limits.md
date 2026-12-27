@@ -4,7 +4,15 @@ A guard pipeline lowers the risk of a wrong answer. It does not remove it.
 
 **What the guards cannot see.** They compare numbers, dates, names, negations, directions, quotes, and length. Two prompts that differ in anything else and are similar enough will match: "is it safe to eat raw eggs" and "is it healthy to eat raw eggs", for example. Except next to *from*, *to*, *than*, and *vs*, they do not notice names, dates, or other words that trade places: "did Germany beat Brazil" can get the answer to "did Brazil beat Germany". They ignore math and currency signs, so "10 + 2" looks like "10 * 2", -5 °C like 5 °C, and $100 like €100. They do not count *once* and *twice* as numbers. They know the common units only, so two rare ones, such as bar and atmospheres, look alike. A name on only one side does not count as a conflict either. A higher threshold helps. So does [measuring](eval.md).
 
-**A long text hides the question about it.** Two different questions about the same text look alike, because most of the prompt is the same. In our tests, about 50 words of shared text were enough: "who built the mill" got the answer to "why did the farmers stop coming". The local model also reads only the first 512 tokens, so it never sees a question after a longer text. Put such a text in the system prompt. Then it must match exactly, and only the questions are compared.
+**Long prompts match less often.** Two of them match only if every passage that differs would match [on its own](guards.md#long-prompts). That loses some good matches:
+
+- One prompt has a sentence that the other lacks, even if it is only "Thanks!".
+- The questions mean the same only if you know the text, such as "where does the money come from" and "how is the project paid for".
+- The same request is written in other words from start to end, so a passage has more than 300 characters.
+
+**A text that is longer than the model reads hides the question.** The search for similar prompts still compares whole prompts, and the local model reads only their first 512 tokens. After a longer text, all questions look the same, and the search returns any five of them. So a reworded question often finds nothing. Put such a text in the system prompt. Then it must match exactly, and only the questions are compared.
+
+**One word is a small difference,** in a long sentence even more so. "Write a short story for children about a fox who finds a key in the forest" can get the answer to the same request "for adults".
 
 **Answers go stale.** The cache does not know that the world changed. Set a TTL that fits your data, and change `version` when your sources change. The proxy keeps answers for at most 24 hours by default.
 

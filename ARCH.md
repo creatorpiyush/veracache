@@ -118,8 +118,12 @@ ANN top-k within namespace, drop expired
   ▼
 threshold filter
   ▼
+all guards, on the whole prompts and on each passage that differs
+  ▼
+embed these passages in one call; the lowest similarity is the score
+  ▼
 for each candidate, best score first:
-  all guards pass, and rerank passes if configured? ► HIT
+  threshold met, and rerank passes if configured? ► HIT
   ▼
 none survive ─────────────────────────────────────► MISS
 ```
@@ -127,6 +131,8 @@ none survive ──────────────────────�
 Only the exact path skips guards, because the text is identical after normalization. That is why exact hashing preserves case, and uses Unicode NFC: "Turkey" and "turkey" must not collide, and neither must "5²" and "52". Whatever reads a prompt needs the opposite: the embedder and the analyzer get variants such as `ﬁ` and wide letters folded into plain ones (NFKC), because a model takes every wide word for the same unknown word. The analyzer also compares words with characters like `²` or `ˣ` as written, because their plain form means something else.
 
 Guards run in full on the survivors so the trace can report every reject reason. They are synchronous and cheap, since features are precomputed.
+
+A text that both prompts share makes them similar, whatever they ask about it, and it can hold the words that a guard looks for. So in prompts of more than twelve words, `differing_passages` takes out every run of at least eight words that both share, and what is left must pass on its own. Text that only one prompt has, shared text in another place, and passages that are too long or too many are rejections with the reason `passage`. This step is part of the pipeline and not a guard, because it needs the embedder. It can only lower a score or add a rejection. It adds at most one embedding call to a lookup, for all candidates together.
 
 The threshold is the most specific one: learned for the entry, then set for the route, then global. A caller can raise it for one lookup, never lower it. Learning is off by default. When it is on, a miss also returns its near misses, the entries that passed every guard but were not similar enough. The proxy compares their answers with upstream's and records the result as evidence on each entry. See [docs/adaptive-thresholds.md](docs/adaptive-thresholds.md).
 
@@ -229,7 +235,7 @@ log ──► embed once ──► replay per threshold ──► decision recor
                                                  labels, then judge, then heuristics
 ```
 
-Golden embeddings are precomputed per embedder id and committed, so CI needs no model.
+Golden similarities, of whole prompts and of their passages, are precomputed per embedder id and committed, so CI needs no model.
 
 ## 12. Observability
 
