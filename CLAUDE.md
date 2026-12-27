@@ -28,6 +28,7 @@ cargo test -p veracache-guard <test_name>    # one test
 cargo clippy --all-targets -- -D warnings    # lint (must be clean)
 cargo fmt --check                            # format check (must pass)
 mdbook build docs/book                       # docs site, into target/book
+python3 eval/public.py [threshold]           # public questions that no guard is tuned on
 cargo build -p veracache-cli && (cd tests/sdk && npm ci && npm test)   # OpenAI SDK against the proxy
 cargo test -p veracache-store --features pgvector,redis --lib -- --ignored   # stores that need Docker
 (cd crates/veracache-node && npm ci && npm run build && npm test)            # Node package

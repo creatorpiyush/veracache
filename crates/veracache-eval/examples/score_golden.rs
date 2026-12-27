@@ -2,13 +2,19 @@
 //! measurements and CI need no model.
 //!
 //! Run with `cargo run -p veracache-eval --example score_golden` after any
-//! change to `eval/datasets/golden.jsonl`.
+//! change to `eval/datasets/golden.jsonl`. Pass the path of another file of
+//! pairs to score that one.
+
+use std::path::PathBuf;
 
 use serde_json::json;
 use veracache::{Embedder, LocalEmbedder, differing_passages, fold_variants, normalize};
 use veracache_eval::{LoadError, load_pairs};
 
-const DATASETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../eval/datasets");
+const GOLDEN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../eval/datasets/golden.jsonl"
+);
 
 fn unit(vector: &[f32]) -> Vec<f32> {
     let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
@@ -25,7 +31,8 @@ async fn similarity(embedder: &LocalEmbedder, texts: &[String; 2]) -> Result<f64
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), LoadError> {
-    let pairs = load_pairs(format!("{DATASETS}/golden.jsonl"))?;
+    let path = std::env::args().nth(1).unwrap_or(GOLDEN.into());
+    let pairs = load_pairs(&path)?;
     let embedder = LocalEmbedder::new(".fastembed_cache")?;
 
     let mut lines = String::new();
@@ -48,8 +55,8 @@ async fn main() -> Result<(), LoadError> {
         lines.push_str(&format!("{row}\n"));
     }
 
-    let path = format!("{DATASETS}/golden.scores.{}.jsonl", embedder.id());
+    let path = PathBuf::from(path).with_extension(format!("scores.{}.jsonl", embedder.id()));
     std::fs::write(&path, lines)?;
-    println!("wrote {} scores to {path}", pairs.len());
+    println!("wrote {} scores to {}", pairs.len(), path.display());
     Ok(())
 }
