@@ -25,6 +25,8 @@ use veracache_proxy::{App, Config, TenantMode, TenantSource, router};
 const FRANCE: &str = "what is the capital of France?";
 const PARAPHRASE: &str = "tell me the capital of France";
 const GERMANY: &str = "what is the capital of Germany?";
+/// An answer that a stream delivers a few bytes at a time.
+const PIECES: &str = "Zürich, 東京 and \"data: [DONE]\"\n\ndata: [DONE]\n\n🙂";
 
 /// How something the proxy depends on behaves right now.
 #[derive(Debug, Clone, Copy, Default)]
@@ -195,6 +197,8 @@ impl Upstream {
             "x".repeat(5_000)
         } else if prompt.contains("constant") {
             "the same".into()
+        } else if prompt.contains("pieces") {
+            PIECES.into()
         } else {
             format!("answer {number}")
         };
@@ -253,8 +257,19 @@ impl Upstream {
             rest += "data: [DONE]\n\n";
         }
         let pause = Duration::from_millis(self.pause.load(Ordering::SeqCst) as u64);
-        let parts = stream::iter([(Duration::ZERO, chunk(first, Value::Null)), (pause, rest)]);
-        let body = parts.then(|(pause, part)| async move {
+        let first = chunk(first, Value::Null);
+        let mut parts = vec![(Duration::ZERO, first.clone().into_bytes())];
+        if answer == PIECES {
+            // Cuts characters and event names in half.
+            let whole = (first + &rest).into_bytes();
+            let pieces = whole
+                .chunks(5)
+                .map(|piece| (Duration::ZERO, piece.to_vec()));
+            parts = pieces.collect();
+        } else {
+            parts.push((pause, rest.into_bytes()));
+        }
+        let body = stream::iter(parts).then(|(pause, part)| async move {
             tokio::time::sleep(pause).await;
             Ok::<_, Infallible>(part)
         });
@@ -706,6 +721,25 @@ async fn a_streamed_miss_is_stored_and_served_in_both_forms() {
     let (streamed, body) = send(proxy.ask_streaming(GERMANY)).await;
     assert_eq!(streamed, "HIT", "a plain response also serves a stream");
     assert_eq!(streamed_content(&body), "answer 2");
+}
+
+#[tokio::test]
+async fn a_stream_in_tiny_pieces_arrives_and_is_stored_whole() {
+    let proxy = Harness::new().await;
+    let prompt = "please send it in pieces";
+    let (first, body) = send(proxy.ask_streaming(prompt)).await;
+    assert_eq!(
+        (first.as_str(), &*streamed_content(&body)),
+        ("MISS", PIECES)
+    );
+    let (streamed, body) = send(proxy.ask_streaming(prompt)).await;
+    assert_eq!(
+        (streamed.as_str(), &*streamed_content(&body)),
+        ("HIT", PIECES)
+    );
+    let (plain, body) = send(proxy.ask(prompt)).await;
+    assert_eq!((plain.as_str(), &*content(&body)), ("HIT", PIECES));
+    assert_eq!(proxy.upstream.calls(), 1);
 }
 
 #[tokio::test]

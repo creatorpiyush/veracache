@@ -24,6 +24,7 @@ veracache = { workspace = true, features = ["local"] }
 
 [dev-dependencies]
 figment = { workspace = true, features = ["test"] }
+proptest.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 veracache = { workspace = true, features = ["sqlite"] }
 

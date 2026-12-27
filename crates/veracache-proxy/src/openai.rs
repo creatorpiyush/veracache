@@ -447,6 +447,8 @@ impl<'de> Visitor<'de> for UniqueKeysVisitor {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     fn chat(body: Value) -> Result<Parsed, &'static str> {
@@ -684,12 +686,15 @@ mod tests {
         let after = format!("{STREAM}data: {{}}\n\n");
         let second_choice = STREAM.replacen("\"index\":0", "\"index\":1", 1);
         let audio = STREAM.replacen("\"content\":\"\"", "\"audio\":{\"id\":\"a\"}", 1);
+        let call = "\"tool_calls\":[{\"index\":5,\"id\":\"a\",\"function\":{\"name\":\"f\"}}]";
+        let sixth_call_first = STREAM.replacen("\"content\":\"\"", call, 1);
         for stream in [
             cut,
             error,
             after,
             second_choice,
             audio,
+            sixth_call_first,
             "data: [DONE]".into(),
         ] {
             assert_eq!(
@@ -743,6 +748,91 @@ mod tests {
 
             let without_usage = replay(endpoint, &stored, false).unwrap();
             assert!(!without_usage.contains("usage"));
+        }
+    }
+
+    /// Any JSON, made mostly of the names and values that the code looks for.
+    fn any_json() -> impl Strategy<Value = Value> {
+        let names = "model|messages|role|content|prompt|stream|n|temperature|tools|choices|delta\
+            |message|index|finish_reason|text|usage|tool_calls|function|arguments|name|id|error";
+        let texts = "stop|user|assistant|auto|text|\\PC{0,8}";
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::from),
+            (0..3u8).prop_map(Value::from),
+            any::<f64>().prop_map(Value::from),
+            texts.prop_map(Value::from),
+        ];
+        leaf.prop_recursive(5, 60, 6, move |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..3).prop_map(Value::from),
+                prop::collection::hash_map(names, inner, 0..6)
+                    .prop_map(|fields| Value::Object(fields.into_iter().collect())),
+            ]
+        })
+    }
+
+    /// A stored answer with this text.
+    fn stored(endpoint: Endpoint, text: &str) -> Value {
+        let mut choice = json!({"index": 0, "logprobs": null, "finish_reason": "stop"});
+        let object = match endpoint {
+            Endpoint::Chat => {
+                choice["message"] = json!({"role": "assistant", "content": text});
+                "chat.completion"
+            }
+            Endpoint::Completions => {
+                choice["text"] = text.into();
+                "text_completion"
+            }
+        };
+        let usage = json!({"prompt_tokens": 7, "completion_tokens": 2});
+        json!({"id": "c", "object": object, "model": "m", "choices": [choice], "usage": usage})
+    }
+
+    proptest! {
+        #[test]
+        fn no_input_makes_it_panic(json in any_json(), other in any_json(), noise: Vec<u8>) {
+            let policy = Policy { cache_tool_calls: true, ..Policy::default() };
+            let stream = format!("data: {json}\n\ndata: {other}\n\ndata: [DONE]\n\n");
+            for endpoint in [Endpoint::Chat, Endpoint::Completions] {
+                for body in [json.to_string().as_bytes(), &noise, stream.as_bytes()] {
+                    let _ = parse(endpoint, body, &policy);
+                    let _ = assemble(endpoint, body);
+                    let _ = same_answer(endpoint, body, &other);
+                }
+                let _ = storable(endpoint, &json, &policy);
+                let _ = replay(endpoint, &json, true);
+            }
+        }
+
+        #[test]
+        fn a_stream_is_done_only_after_its_last_event(text: String, cut: prop::sample::Index) {
+            for endpoint in [Endpoint::Chat, Endpoint::Completions] {
+                let answer = stored(endpoint, &text);
+                let stream = replay(endpoint, &answer, true).unwrap();
+                prop_assert_eq!(assemble(endpoint, stream.as_bytes()), Some(answer));
+
+                let end = stream.trim_end().len();
+                let cut = cut.index(stream.len() + 1);
+                prop_assert_eq!(is_done(&stream.as_bytes()[..cut]), cut >= end, "{}", cut);
+                if cut < end {
+                    prop_assert_eq!(assemble(endpoint, &stream.as_bytes()[..cut]), None);
+                }
+            }
+        }
+
+        #[test]
+        fn an_answer_is_the_same_however_it_is_split(parts: Vec<String>) {
+            let choice = |part: &str| json!([{"index": 0, "delta": {"content": part}}]);
+            let mut stream = String::new();
+            for part in &parts {
+                stream += &format!("data: {}\n\n", json!({"choices": choice(part)}));
+            }
+            stream += "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}]}\n\n";
+            stream += "data: [DONE]\n\n";
+            let answer = assemble(Endpoint::Chat, stream.as_bytes()).unwrap();
+            let content = answer["choices"][0]["message"]["content"].as_str();
+            prop_assert_eq!(content.unwrap_or_default(), parts.concat());
         }
     }
 }
