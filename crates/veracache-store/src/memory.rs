@@ -716,6 +716,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_index_stays_accurate_while_entries_come_and_go() {
+        let [indexed, plain] = [1, usize::MAX].map(|threshold| {
+            let store = MemoryStore::new().with_index_threshold(threshold);
+            store.with_max_entries(300)
+        });
+        // Every entry makes room for a newer one, ten times over.
+        for id in 0..3_000u32 {
+            let mut item = entry(id, vector_for(id));
+            item.created_at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(id.into());
+            plain.upsert(item.clone()).await.unwrap();
+            indexed.upsert(item).await.unwrap();
+        }
+        let mut found = 0;
+        for id in 3_000..3_200 {
+            let nearest = top_id(&plain, &vector_for(id)).await;
+            found += u32::from(top_id(&indexed, &vector_for(id)).await == nearest);
+        }
+        assert!(
+            found >= 198,
+            "the nearest entry was found {found} of 200 times"
+        );
+    }
+
+    #[tokio::test]
     async fn deleted_ids_reject_feedback() {
         let store = filled(10, 20).await;
         let filter = DeleteFilter {
