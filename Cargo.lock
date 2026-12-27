@@ -4840,6 +4840,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "fastembed",
+ "futures-util",
  "reqwest",
  "serde_json",
  "tokio",
