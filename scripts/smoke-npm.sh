@@ -10,7 +10,7 @@ folder=$(mktemp -d)
 trap 'rm -rf "$folder"' EXIT
 
 # The binary is published as a package of its own, one for each platform.
-cp package.json "$folder"
+cp package.json package-lock.json "$folder"
 npx napi create-npm-dirs --cwd "$folder"
 for binary in veracache.*.node; do
   platform=${binary#veracache.}
@@ -20,10 +20,11 @@ for binary in veracache.*.node; do
 done
 npm pack --silent --pack-destination "$folder"
 
-ai=$(node -p 'require("./package.json").devDependencies.ai')
 cp -R test "$folder/test"
 cd "$folder"
-rm package.json
-npm init --yes > /dev/null
-npm install --silent --no-audit --no-fund ./*.tgz "ai@$ai"
+# Under its own name the folder would count as the package.
+npm pkg set name=smoke
+# The tests' dependencies, at their locked versions, then the packed files.
+npm ci --silent --ignore-scripts --no-audit --no-fund
+npm install --silent --ignore-scripts --no-audit --no-fund ./*.tgz
 node --test --test-timeout=30000 test/*.test.mjs
