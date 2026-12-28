@@ -13,6 +13,12 @@ A published version can never be replaced, only withdrawn.
 5. Push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
 6. Approve the `release` environment when the workflow asks.
 
+Nothing goes to crates.io, npm, or PyPI until the container image has passed `scripts/smoke-image.mjs`: two proxies that share one Redis, with the real model. To try it before tagging:
+
+```sh
+docker build --tag veracache . && node scripts/smoke-image.mjs veracache
+```
+
 If a job fails, run it again. Every job skips what is already published.
 
 ## Before the first release

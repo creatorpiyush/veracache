@@ -11,6 +11,7 @@ on:
       - crates/veracache/src/json.rs
       - crates/veracache-node/**
       - crates/veracache-py/**
+      - scripts/smoke-npm.sh
   workflow_call:
   workflow_dispatch:
 
@@ -49,6 +50,10 @@ jobs:
       - name: Node package
         working-directory: crates/veracache-node
         run: npm ci && npm run build -- ${{ matrix.flags }} && npm test
+      # The packed files are the same on every target, so one is enough.
+      - name: Node package, installed
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: sh scripts/smoke-npm.sh
       - name: Python wheel
         run: |
           uvx --from 'maturin>=1.9.4,<2' maturin build --release --out dist ${{ matrix.flags }} \
