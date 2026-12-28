@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run for the old one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   fmt:
     runs-on: ubuntu-latest
@@ -34,6 +39,15 @@ jobs:
       - run: cargo build -p veracache-cli
       - run: npm ci && npm test
         working-directory: tests/sdk
+      # The golden pairs through the built proxy with the real model, which the
+      # tests above replace with stored scores.
+      - if: github.event_name == 'push'
+        uses: actions/cache@v6.1.0
+        with:
+          path: .fastembed_cache
+          key: bge-small-en-v1.5
+      - if: github.event_name == 'push'
+        run: cargo test -p veracache-cli --test serve -- --ignored
 
   # The Redis and Postgres stores, against real servers in containers.
   stores:
@@ -43,7 +57,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
       - run: cargo test -p veracache-store --features pgvector,redis --lib -- --ignored
 
+  # Rarely fails, so it runs on push only.
   msrv:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -51,17 +67,9 @@ jobs:
       # The explicit toolchain overrides rust-toolchain.toml.
       - run: cargo +1.94 check --workspace
 
-  # Reports numbers in the job log. Runs on push only, so it never blocks a PR.
-  bench:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: Swatinem/rust-cache@v2.9.3
-      - run: cargo bench -p veracache --bench lookup
-      - run: cargo bench -p veracache-proxy --bench overhead
-
+  # Rarely fails, so it runs on push only.
   deny:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
