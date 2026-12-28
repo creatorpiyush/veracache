@@ -9,7 +9,7 @@ A published version can never be replaced, only withdrawn.
 1. Set the version in `Cargo.toml`, under `[workspace.package]` and on each `veracache` line of `[workspace.dependencies]`. Run `cargo check`.
 2. In `crates/veracache-node`, run `npm version 0.2.0 --no-git-tag-version`.
 3. Run `npx git-cliff@latest --tag v0.2.0 -o CHANGELOG.md`. Its newest section becomes the release notes.
-4. Merge that with a pull request, and run the Bindings workflow by hand if the pull request did not.
+4. Merge that with a pull request, and run the Bindings workflow by hand, because a pull request builds the packages for Linux only.
 5. Push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
 6. Approve the `release` environment when the workflow asks.
 

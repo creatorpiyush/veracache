@@ -1,5 +1,6 @@
-# Builds and tests the Node and Python packages on every target. The release
-# workflow calls this and publishes what it built.
+# Builds and tests the Node and Python packages. A pull request does so on Linux
+# only. The release workflow calls this for every target and publishes what it
+# built. Run it by hand to try every target before a release.
 name: Bindings
 
 on:
@@ -22,19 +23,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-latest
-          - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
-          - target: aarch64-apple-darwin
-            runner: macos-latest
-          - target: x86_64-pc-windows-msvc
-            runner: windows-latest
-          # ONNX Runtime has no binaries for this one, so it has no local embedder.
-          - target: x86_64-apple-darwin
-            runner: macos-15-intel
-            flags: --no-default-features
+        # ONNX Runtime has no binaries for x86_64-apple-darwin, so that one has no
+        # local embedder.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '[
+            {"target": "x86_64-unknown-linux-gnu", "runner": "ubuntu-latest"}
+          ]' || '[
+            {"target": "x86_64-unknown-linux-gnu", "runner": "ubuntu-latest"},
+            {"target": "aarch64-unknown-linux-gnu", "runner": "ubuntu-24.04-arm"},
+            {"target": "aarch64-apple-darwin", "runner": "macos-latest"},
+            {"target": "x86_64-pc-windows-msvc", "runner": "windows-latest"},
+            {"target": "x86_64-apple-darwin", "runner": "macos-15-intel", "flags": "--no-default-features"}
+          ]') }}
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -66,6 +66,7 @@ jobs:
 
   # Alpine has no ONNX Runtime binaries either.
   musl:
+    if: github.event_name != 'pull_request'
     name: ${{ matrix.target }}
     strategy:
       fail-fast: false
