@@ -50,10 +50,6 @@ jobs:
       - name: Node package
         working-directory: crates/veracache-node
         run: npm ci && npm run build -- ${{ matrix.flags }} && npm test
-      # The packed files are the same on every target, so one is enough.
-      - name: Node package, installed
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: sh scripts/smoke-npm.sh
       - name: Python wheel
         run: |
           uvx --from 'maturin>=1.9.4,<2' maturin build --release --out dist ${{ matrix.flags }} \
@@ -68,6 +64,11 @@ jobs:
             crates/veracache-node/native.js
             dist/*.whl
           if-no-files-found: error
+      # The packed files are the same on every target, so one is enough. Runs after
+      # the upload, so that nothing it installs can change what gets published.
+      - name: Node package, installed
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: sh scripts/smoke-npm.sh
 
   # Alpine has no ONNX Runtime binaries either.
   musl:
