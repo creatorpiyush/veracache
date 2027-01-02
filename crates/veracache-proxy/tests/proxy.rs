@@ -950,6 +950,54 @@ async fn admin_endpoints_need_the_token() {
     assert_eq!(health.send().await.unwrap().status(), 200);
 }
 
+/// A web page can point its own name at 127.0.0.1 and then send requests here.
+#[tokio::test]
+async fn without_a_token_only_local_host_names_are_answered() {
+    const PATHS: [(&str, &str); 5] = [
+        ("DELETE", "/veracache/entries?older_than_secs=0"),
+        ("GET", "/veracache/stats"),
+        ("GET", "/metrics"),
+        ("POST", "/v1/chat/completions"),
+        ("GET", "/v1/models"),
+    ];
+    let status = |proxy: &Harness, (method, path): (&str, &str), host: &str| {
+        let url = format!("{}{path}", proxy.base);
+        let request = proxy.client.request(method.parse().unwrap(), url);
+        let request = request.header("host", host).json(&chat(FRANCE, json!({})));
+        async { request.send().await.unwrap().status().as_u16() }
+    };
+
+    let open = Harness::with(|config| config.tenant.mode = TenantMode::Single).await;
+    send(open.ask(FRANCE)).await;
+    let calls = open.upstream.calls();
+    for host in [
+        "evil.example",
+        "evil.example:8080",
+        "localhost.evil.example",
+        "127.0.0.1.evil.example",
+        "localhost@evil.example",
+        "192.168.1.5:8080",
+        "",
+    ] {
+        for path in PATHS {
+            assert_eq!(status(&open, path, host).await, 403, "{host:?} {path:?}");
+        }
+    }
+    assert_eq!(open.upstream.calls(), calls, "nothing went upstream");
+    assert_eq!(result(open.ask(FRANCE)).await, "HIT", "nothing was deleted");
+    let stats = ("GET", "/veracache/stats");
+    for host in ["localhost", "LOCALHOST:8080", "127.0.0.1:1", "[::1]:8080"] {
+        assert_eq!(status(&open, stats, host).await, 200, "{host}");
+    }
+
+    // With a token, a gateway on the same machine may pass on its own name.
+    let token = |config: &mut Config| config.admin_token = Some(Secret("token".into()));
+    let closed = Harness::with(token).await;
+    assert_eq!(status(&closed, stats, "cache.example").await, 401);
+    let chat = ("POST", "/v1/chat/completions");
+    assert_eq!(status(&closed, chat, "cache.example").await, 200);
+}
+
 #[tokio::test]
 async fn entries_are_deleted_by_tag_and_version() {
     let proxy = Harness::with(|config| config.policy.version = "v1".into()).await;

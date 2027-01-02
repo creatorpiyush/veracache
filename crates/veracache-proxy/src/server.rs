@@ -1,5 +1,6 @@
 //! HTTP handlers: cached endpoints, passthrough, feedback, and admin.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -11,7 +12,9 @@ use axum::http::header::{
     EXPECT, HOST, TRANSFER_ENCODING,
 };
 use axum::http::request::Parts;
+use axum::http::uri::Authority;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
@@ -400,7 +403,38 @@ pub fn router(app: Arc<App>) -> Router {
             any(|| async { error(StatusCode::NOT_FOUND, "no such veracache endpoint") }),
         )
         .fallback(pass_through)
+        .layer(middleware::from_fn_with_state(app.clone(), check_host))
         .with_state(app)
+}
+
+/// Without a token the proxy answers only requests for a local name. A web page
+/// can make its own name resolve to 127.0.0.1, and the browser then lets it send
+/// any request here. It still sends the page's name as the host.
+async fn check_host(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    if app.config.admin_token.is_none() && !is_for_local_host(&request) {
+        let message = "without an admin_token, the proxy only answers requests whose host is \
+                       localhost or a loopback address";
+        return error(StatusCode::FORBIDDEN, message);
+    }
+    next.run(request).await
+}
+
+/// Whether every host that a request names is local, and it names one.
+fn is_for_local_host(request: &Request) -> bool {
+    let headers = request.headers().get_all(HOST).iter();
+    let headers = headers.map(|value| value.as_bytes().try_into().ok());
+    // HTTP/2, and requests written for a proxy, name the host in the URI.
+    let mut hosts = headers
+        .chain(request.uri().authority().cloned().map(Some))
+        .peekable();
+    hosts.peek().is_some()
+        && hosts.all(|host: Option<Authority>| {
+            host.is_some_and(|host| {
+                let name = host.host().trim_matches(['[', ']']);
+                let ip = name.parse::<IpAddr>();
+                name.eq_ignore_ascii_case("localhost") || ip.is_ok_and(|ip| ip.is_loopback())
+            })
+        })
 }
 
 fn error(status: StatusCode, message: &str) -> Response {

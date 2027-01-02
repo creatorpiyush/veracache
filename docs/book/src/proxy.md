@@ -14,6 +14,8 @@ client = OpenAI(base_url="http://127.0.0.1:8080/v1")
 
 It answers `/v1/chat/completions` and `/v1/completions` from the cache when that is safe, streaming included. Everything else passes through unchanged.
 
+That includes paths outside `/v1`: a request for `/status` goes to `/status` on the upstream host, even if `base_url` ends in `/v1`. So whoever can reach the proxy can reach every path on that host. If your upstream is an internal server with private paths, block them there or in front of the proxy.
+
 ## What happened to my request?
 
 Every response from the two cached endpoints has an `x-veracache` header:
@@ -58,6 +60,8 @@ The proxy does not check API keys. A hit is served to whoever sends the key that
 | `GET /healthz` | Liveness |
 
 The proxy listens only on loopback by default, and refuses any other address without an `admin_token`. Feedback and admin requests then send the token as `x-veracache-token`.
+
+Without a token, the proxy answers only requests whose `Host` is `localhost` or a loopback address, and refuses others with status 403. Otherwise a web page that you open could reach it under the page's own name. Set an `admin_token` if a gateway on the same machine passes on another name.
 
 ## Docker
 
