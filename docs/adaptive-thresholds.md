@@ -83,9 +83,12 @@ A unit test computes this chance exactly for an entry right at the target, over 
 
 - **The assumption can be wrong.** If an entry is wrong more often at 0.87 than at 0.85, and nobody reports at 0.87, reports at 0.85 open both.
 - **Reports are trusted.** They only affect the reporting tenant's entries, but within one tenant a wrong report misleads.
+- **Missing complaints break the guarantee.** It assumes that wrong answers are reported as often as correct ones. If callers report every correct answer but only some of the wrong ones, bad levels open far more often than 1 in 20. The proxy's near misses avoid this, because it compares the answers itself. Feedback from users does not.
+- **The error rate is an average.** It covers all the questions that reach an entry at a level. Many safe rewordings can open a level that also serves a rare question with another answer. Only the guards catch that one.
 - **Learning is slow.** An entry needs dozens to hundreds of reports, and they are lost when it expires. Expect gains only for questions that are asked very often, with a long TTL.
 - **Another wording counts as wrong.** Long, free-form answers are rarely identical twice, so near misses will not relax those entries. They cannot tighten them either, because only reports at or above the configured threshold do that. An entry that is already blocked can stay blocked longer.
 - **A relaxed entry gets no more near misses** at the levels it now serves. From then on only feedback can tighten it.
+- **A relaxed level can be slow to close.** One wrong report is enough only at or above the configured threshold. Below it, wrong reports have to outweigh the correct ones: with a target of 5%, a level with 100 correct reports closes after 1 wrong one, and a level with 1,000 after 26.
 - **Exact matches are unaffected.** If the stored answer itself is wrong, delete it by tag or let it expire.
 
 ## Simulation
