@@ -3,6 +3,7 @@
 # base_url in [upstream], VERACACHE_ADMIN_TOKEN sets admin_token.
 
 # The proxy refuses to start on any address other than loopback without a token.
+# On loopback without one, it only answers requests for localhost or a loopback address.
 listen = "127.0.0.1:8080"
 # admin_token = "..."               # sent as x-veracache-token
 

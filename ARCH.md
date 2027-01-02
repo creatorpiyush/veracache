@@ -206,6 +206,7 @@ client ──► axum handler ──► parse ──► Cache::lookup
 - **Feedback** is scoped by `tenant_hash`: an id from another tenant is not found.
 - **Lookup deadline**: a lookup slower than `lookup_timeout_ms` is a miss, so a slow store or embedder cannot stall a request. It also leaves the local model's queue. Its answer can still be stored, but only eight such answers at a time, so that a burst does not hold up the lookups after it.
 - **Startup validation** rejects unsafe configs instead of warning: multi-tenant mode with no tenant source, or admin endpoints off loopback with no token.
+- **Host check**: with no token, requests must name `localhost` or a loopback address as their host, so that a web page cannot reach the proxy through DNS rebinding.
 
 ## 10. Bindings
 
