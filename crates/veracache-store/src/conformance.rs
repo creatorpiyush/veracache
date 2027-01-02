@@ -122,6 +122,7 @@ pub async fn run<S: VectorStore + 'static>(make: impl AsyncFn(Clock) -> S) {
         let (time, clock) = TestClock::new();
         random_calls_match_a_plain_list(&make(clock).await, &time, seed).await;
     }
+    callers_can_store_the_same_new_entry_at_once(Arc::new(make(fresh()).await)).await;
     parallel_calls_never_fail_or_mix_entries(Arc::new(make(fresh()).await)).await;
 }
 
@@ -241,6 +242,22 @@ async fn random_calls_match_a_plain_list(store: &impl VectorStore, time: &TestCl
         let found = store.get_exact(&namespace, &[key; 32]).await.unwrap();
         assert_eq!(found.as_ref(), expected, "{place}");
     }
+}
+
+/// Callers who miss on the same question at once all store its answer.
+async fn callers_can_store_the_same_new_entry_at_once<S: VectorStore + 'static>(store: Arc<S>) {
+    for key in 0..=u8::MAX {
+        let callers = [(); 8].map(|()| {
+            let store = store.clone();
+            tokio::spawn(async move { store.upsert(entry_at(NS_A, key)).await })
+        });
+        for caller in callers {
+            let stored = caller.await.unwrap();
+            stored.unwrap_or_else(|error| panic!("entry {key}: {error}"));
+        }
+    }
+    let found = store.search(&NS_A, &[1.0, 0.0], 1_000).await.unwrap();
+    assert_eq!(found.len(), 256, "one entry for each key");
 }
 
 /// Several tasks change and read the same few entries at the same time.

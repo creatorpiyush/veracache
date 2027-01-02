@@ -57,7 +57,7 @@ impl PgvectorStore {
             "CREATE EXTENSION IF NOT EXISTS vector".into(),
             format!(
                 "CREATE TABLE IF NOT EXISTS {table} (
-                    id BYTEA NOT NULL UNIQUE,
+                    id BYTEA NOT NULL,
                     namespace BYTEA NOT NULL,
                     key_hash BYTEA NOT NULL,
                     tenant_hash BYTEA NOT NULL,
@@ -72,6 +72,10 @@ impl PgvectorStore {
                     PRIMARY KEY (namespace, key_hash)
                 )"
             ),
+            // Not unique: `ON CONFLICT` in `upsert` covers the primary key only, so
+            // callers storing the same new entry at once would fail on this one.
+            // Ids are hashes of the primary key, which keeps them apart.
+            format!("CREATE INDEX IF NOT EXISTS {table}_id ON {table} (id)"),
             format!("CREATE INDEX IF NOT EXISTS {table}_expiry ON {table} (expires_at_ms)"),
         ] {
             let done = sqlx::query(AssertSqlSafe(statement)).execute(&mut *transaction);
