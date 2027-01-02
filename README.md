@@ -257,6 +257,8 @@ ONNX Runtime has no prebuilt binaries for the last two rows. Build those targets
 ## Documentation
 
 - [User guide](docs/book/src/SUMMARY.md): setup, configuration, stores, guards, evaluation, and limits
+- [Examples](examples/README.md): the proxy, Node, and Python
+- [Evaluation data](eval/README.md): the golden pairs, and how to add one
 - [ARCH.md](ARCH.md): system design
 - [Adaptive thresholds](docs/adaptive-thresholds.md): the math, and what it does not guarantee
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute
